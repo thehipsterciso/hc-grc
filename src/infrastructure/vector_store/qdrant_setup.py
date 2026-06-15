@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..config import load_platform_config
+from ..config import load_platform_config, require_loopback
 
 
 def _cfg() -> dict[str, Any]:
@@ -37,10 +37,15 @@ def get_qdrant_client():
 
     Requires the `qdrant-client` package and a running Qdrant container.
     """
+    cfg = _cfg()
+    # ADR-0002: embeddings are SCF-derived — refuse to ship them to a non-loopback
+    # Qdrant, mirroring the Phoenix guard (pass-5). config.py validates at load; this
+    # is the point-of-use guard so any code path that builds a client is covered.
+    # Validate BEFORE importing the optional client so the guard fires regardless of
+    # whether qdrant-client is installed.
+    host = require_loopback(str(cfg.get("host", "localhost")), "vector_store")
     from qdrant_client import QdrantClient
 
-    cfg = _cfg()
-    host = cfg.get("host", "localhost")
     if cfg.get("prefer_grpc", False):
         return QdrantClient(
             host=host,

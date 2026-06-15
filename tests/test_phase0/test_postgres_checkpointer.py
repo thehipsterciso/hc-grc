@@ -86,3 +86,39 @@ def test_checkpoint_recovers_across_a_fresh_checkpointer():
     recovered = build_graph(checkpointer=cp_read).get_state(cfg)
     assert recovered.values.get("run_id") == run_id
     assert recovered.next  # still parked at the Gate 1 interrupt
+
+
+def test_get_checkpointer_runs_setup_once_per_conn_str(monkeypatch):
+    # #276 (pass-5): setup() must run once per process per conn_str, not on every
+    # get_checkpointer() call. Counts real setup() invocations across two calls.
+    _require_postgres()
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    import src.checkpointer as cp_mod
+
+    cp_mod._INITIALIZED_CONN_STRS.clear()
+    calls = {"n": 0}
+    orig = PostgresSaver.setup
+
+    def counting(self):
+        calls["n"] += 1
+        return orig(self)
+
+    monkeypatch.setattr(PostgresSaver, "setup", counting)
+    get_checkpointer(use_memory=False)
+    get_checkpointer(use_memory=False)
+    assert calls["n"] == 1  # second call hits the _INITIALIZED_CONN_STRS guard
+
+
+def test_get_checkpointer_raises_helpful_error_on_connection_failure(monkeypatch):
+    # The error path (lines wrapping ConnectionPool/setup) must surface the
+    # operator-facing RuntimeError with the "is Postgres running" guidance. Mocks
+    # ConnectionPool so it needs no real database.
+    import psycopg_pool
+
+    def boom(*a, **k):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", boom)
+    with pytest.raises(RuntimeError, match="PostgresSaver connection failed"):
+        get_checkpointer(use_memory=False)

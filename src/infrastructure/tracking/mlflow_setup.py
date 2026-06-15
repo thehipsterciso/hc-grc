@@ -27,7 +27,7 @@ from pathlib import Path
 
 import mlflow
 
-from ..config import load_platform_config, repo_root
+from ..config import load_platform_config, repo_root, require_local_uri
 
 # Any non-sqlite backing-store URI passes through untouched. Includes DB schemes
 # (postgres/postgresql/mysql/mssql) — a bare `postgres://` was previously not
@@ -69,6 +69,11 @@ def configure_mlflow() -> str:
     """
     cfg = load_platform_config()["observability"]["mlflow"]
     uri = get_tracking_uri()
+    # ADR-0002 defense-in-depth: refuse to point MLflow at a remote tracking server
+    # even if config validation was bypassed — experiment metadata is SCF-derived
+    # and must not leave the box (pass-5). config.py validates the raw value at load;
+    # this guards the resolved value at the actual set_tracking_uri() call site.
+    require_local_uri(uri, "observability.mlflow")
     # A bare local directory (legacy file store) must exist; sqlite/remote do not.
     if not uri.startswith(_SQLITE_PREFIX) and not uri.startswith(_REMOTE_SCHEMES):
         Path(uri).mkdir(parents=True, exist_ok=True)

@@ -23,6 +23,7 @@ Passes are never edited after they are written. New passes are appended.
 | 2 | 2026-06-13 | 33 (1C/4H/16M/12L) | 33 | ✅ complete |
 | 3 | 2026-06-13 | 37 (5H/20M/12L) | 37 | ✅ complete |
 | 4 | 2026-06-13 | 30 (3H/13M/14L) | 30 | ✅ complete (batch 15 cleared the tail; all fixes adversarially reviewed) |
+| 5 | 2026-06-15 | 29 (0C/6H/13M/10L) | 29 | ✅ complete (batch 16; all fixes adversarially reviewed, 0 problems) |
 
 ---
 
@@ -185,6 +186,41 @@ the converging trend (39→33→37→30; highs 7→5→5→3). Tracked as #254�
 
 ---
 
+## Pass 5 — 2026-06-15
+
+**Re-audit** (run `wf_049f05ea-b77`, 49 agents): 12 layer×dimension auditors, every
+candidate adversarially verified. 29 confirmed (0 critical, 6 high, 13 medium, 10
+low) after 8 rejected as false positives. Several findings were flaws in pass-4
+batch-15 fixes — the iterating loop working as intended (e.g. the `_submit_bounded`
+slot-leak the batch-15 reviewer had flagged as optional). First pass run after the
+PR-#183 merge, on a dedicated `hardening/pass-5` branch (new per-pass cadence).
+
+### Fix batch
+- **Batch 16 — clear all 29** (this batch): each fix adversarially reviewed (run
+  `wf_6fb1dcd8-855`, 14 reviewers) — 0 problems flagged.
+  - reasoning_client: `_submit_bounded` decrements on `submit()` failure (no slot
+    leak); `complete_json` records + propagates inner `complete()` errors instead of
+    re-trying them as JSON-parse failures; temperature-retry bumps DOWN when the
+    upward bump would exceed 1.0 (no saturation at high temps); capture `stop_reason`
+    on successful T3 runs → `llm.finish_reason`; `agent_id` on the complete_json span.
+  - langgraph: checkpointer `_init_lock` makes the in-process atexit + setup-once
+    check-and-sets thread-safe; `build_graph` return type → `CompiledStateGraph`;
+    `eda_artifacts` reducer O(n+m) via a set.
+  - security/ADR-0002: consolidated the loopback guard into `config.require_loopback`
+    / `require_local_uri` (shared by Phoenix, Qdrant, MLflow) + fail-fast validation
+    at config load; `phoenix_endpoint()`, Qdrant `get_qdrant_client()`, and MLflow
+    `configure_mlflow()` now reject non-loopback/remote hosts (Qdrant and MLflow were
+    real data-sovereignty holes); docker-compose binds Qdrant to 127.0.0.1.
+  - config/CI: requirements-ci version-bound parity (psycopg `>=3.2`, pytest `<9`,
+    pytest-cov `<6` — pytest was drifting to 9.x).
+  - tests: +44 (timeout-pool leak, complete_json error/temperature, T3 rate-event &
+    permission_mode, `_run_sync` branches, SIGTERM handler, provider-collision warning,
+    every loopback guard, checkpointer setup-once + connection-failure, state reducers).
+
+**Pass 5 result: 29/29 fixed, 153 tests passing.** Pass 6 re-audits again.
+
+---
+
 ## Convergence status
 
 | Pass | Confirmed | High+ | Fixed |
@@ -193,7 +229,9 @@ the converging trend (39→33→37→30; highs 7→5→5→3). Tracked as #254�
 | 2 | 33 | 1C + 4H | 33 |
 | 3 | 37 | 5 | 37 |
 | 4 | 30 | 3 | 30 ✅ |
+| 5 | 29 | 6 | 29 ✅ |
 
-**Critical & high findings: eliminated and verified in every pass.** 145 issues
-filed (#144–#283), all 145 closed. Trend 39→33→37→30; highs 7→5→5→3. Next: pass 5
-(terminates when a pass yields zero confirmed).
+**Critical & high findings: eliminated and verified in every pass.** 174 issues
+total (#144–#283 + pass-5's 29); all fixed. Trend 39→33→37→30→29; highs 7→5→5→3→6
+(pass 5's highs were mostly latent ADR-0002 gaps + flaws in prior fixes). Next:
+pass 6 (terminates when a pass yields zero confirmed).

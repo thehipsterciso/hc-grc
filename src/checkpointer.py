@@ -23,12 +23,21 @@ from __future__ import annotations
 
 import atexit
 import os
+import threading
 
 from langgraph.checkpoint.memory import MemorySaver
 
 # Arbitrary fixed key for the Postgres session advisory lock that serializes
 # checkpoint schema migrations across concurrent initializers (get_checkpointer).
 _MIGRATION_LOCK_KEY = 0x4843_4752  # "HCGR"
+
+# Guards the process-local one-time-init bookkeeping below. The PG advisory lock
+# serializes the DDL across PROCESSES, but the in-memory check-and-set guards
+# (_atexit_registered, _INITIALIZED_CONN_STRS) are not atomic on their own — two
+# threads calling get_checkpointer() concurrently could both pass the check and
+# double-register the atexit handler / double-run setup(). This lock makes those
+# check-and-set sequences atomic within the process (pass-5).
+_init_lock = threading.Lock()
 
 # Pools opened by get_checkpointer, closed once at process exit. A single atexit
 # handler closes them all — registering one per call would accumulate handlers
@@ -46,10 +55,11 @@ _INITIALIZED_CONN_STRS: set[str] = set()
 
 def _register_pool_cleanup(pool) -> None:
     global _atexit_registered
-    _OPEN_POOLS.append(pool)
-    if not _atexit_registered:
-        atexit.register(lambda: [p.close() for p in _OPEN_POOLS])
-        _atexit_registered = True
+    with _init_lock:
+        _OPEN_POOLS.append(pool)
+        if not _atexit_registered:
+            atexit.register(lambda: [p.close() for p in _OPEN_POOLS])
+            _atexit_registered = True
 
 # ── Connection string ─────────────────────────────────────────────────────────
 
@@ -152,14 +162,18 @@ def get_checkpointer(use_memory: bool = False):
         # Bootstrap the schema once per process per conn_str. setup() is idempotent
         # but a redundant advisory lock + migration SELECT on every run start is
         # wasteful; the lock still protects the first-time cross-process race (#276).
-        if conn_str not in _INITIALIZED_CONN_STRS:
-            with pool.connection() as conn:
-                conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
-                try:
-                    PostgresSaver(conn).setup()  # DDL on the locked connection
-                finally:
-                    conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
-            _INITIALIZED_CONN_STRS.add(conn_str)
+        # _init_lock makes the in-process check-and-set atomic so concurrent threads
+        # don't both run setup() (pass-5); the held lock also serializes the DDL,
+        # which is fine — it runs at most once per conn_str per process.
+        with _init_lock:
+            if conn_str not in _INITIALIZED_CONN_STRS:
+                with pool.connection() as conn:
+                    conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
+                    try:
+                        PostgresSaver(conn).setup()  # DDL on the locked connection
+                    finally:
+                        conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+                _INITIALIZED_CONN_STRS.add(conn_str)
         return PostgresSaver(pool)
     except Exception as e:
         raise RuntimeError(

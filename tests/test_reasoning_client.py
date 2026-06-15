@@ -223,6 +223,149 @@ def test_submit_bounded_releases_slot_on_completion(monkeypatch):
     assert rc._inflight == 0
 
 
+def test_complete_json_varies_temperature_with_high_input(monkeypatch):
+    # pass-5: a plain min(1.0, temp+bump) saturates for high temps, making retries
+    # identical again. With temperature=1.0 every retry must still get a DISTINCT,
+    # in-range temperature (bump downward when the upward bump would exceed 1.0).
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    temps = []
+
+    def capture(tier, prompt, **kwargs):
+        temps.append(kwargs.get("temperature"))
+        return "still not json"
+
+    monkeypatch.setattr(rc, "complete", capture)
+    with pytest.raises(ReasoningError):
+        rc.complete_json(Tier.T2, "classify", temperature=1.0)
+    assert temps[0] == 1.0
+    assert len(set(temps)) == len(temps)            # all distinct even at temp=1.0
+    assert all(0.0 <= t <= 1.0 for t in temps)      # stay in range
+
+
+def test_complete_json_does_not_retry_backend_errors(monkeypatch):
+    # pass-5: a backend error from complete() (already internally retried) is NOT a
+    # JSON parse failure — it must propagate immediately, not be re-attempted as if
+    # the JSON was garbled.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    calls = {"n": 0}
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise rc.RateLimitError("429 rate window")
+
+    monkeypatch.setattr(rc, "complete", boom)
+    with pytest.raises(rc.RateLimitError):
+        rc.complete_json(Tier.T3, "x")
+    assert calls["n"] == 1  # propagated on first failure, not retried as parse error
+
+
+def test_submit_bounded_decrements_on_submit_failure(monkeypatch):
+    # pass-5: if pool.submit() raises (e.g. pool shut down), the in-flight counter
+    # must be restored — otherwise the slot leaks and eventually false-saturates.
+    monkeypatch.setattr(rc, "_inflight", 0)
+
+    class _DeadPool:
+        def submit(self, fn):
+            raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(rc, "_timeout_pool", _DeadPool())
+    with pytest.raises(RuntimeError):
+        rc._submit_bounded(lambda: 1)
+    assert rc._inflight == 0  # slot restored, not leaked
+
+
+def test_run_sync_no_running_loop():
+    async def coro():
+        return 7
+    assert rc._run_sync(coro()) == 7
+
+
+def test_run_sync_with_running_loop(monkeypatch):
+    # Force the "already in a loop" branch (Path B): runs the coro in a pool worker.
+    monkeypatch.setattr(rc.asyncio, "get_running_loop", lambda: object())
+
+    async def coro():
+        return 9
+    assert rc._run_sync(coro()) == 9
+
+
+def test_t3_detects_rate_limit_event(monkeypatch):
+    # pass-5: the SDK reports a rate window by EMITTING a RateLimitEvent in the
+    # stream (not by raising); _t3_async must classify it as a RateLimitError.
+    pytest.importorskip("claude_agent_sdk")
+
+    class RateLimitEvent:
+        pass
+
+    async def fake_query(prompt, options):
+        yield RateLimitEvent()
+
+    import claude_agent_sdk
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    with pytest.raises(rc.RateLimitError):
+        rc._run_sync(rc._t3_async("p", None, 1, None))
+
+
+def test_t3_sets_dontask_permission_mode(monkeypatch):
+    # pass-4 #274: the headless T3 subprocess must be configured to never prompt.
+    pytest.importorskip("claude_agent_sdk")
+    captured = {}
+
+    async def fake_query(prompt, options):
+        captured["options"] = options
+        if False:  # make this an async generator that yields nothing
+            yield
+
+    import claude_agent_sdk
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    rc._run_sync(rc._t3_async("p", None, 1, None))
+    assert captured["options"].permission_mode == "dontAsk"
+    assert captured["options"].setting_sources == []
+    assert captured["options"].allowed_tools == []
+
+
+class _FakeSpan:
+    def __init__(self):
+        self.attrs = {}
+
+    def set_attribute(self, k, v):
+        self.attrs[k] = v
+
+    def add_event(self, *a, **k):
+        pass
+
+    def record_exception(self, *a, **k):
+        pass
+
+    def set_status(self, *a, **k):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _FakeTracer:
+    def __init__(self):
+        self.span = _FakeSpan()
+
+    def start_as_current_span(self, name):
+        return self.span
+
+
+def test_complete_records_finish_reason(monkeypatch):
+    # pass-5: stop_reason from a successful T3 run is recorded as llm.finish_reason.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    ft = _FakeTracer()
+    monkeypatch.setattr(rc, "_tracer", ft)
+    monkeypatch.setattr(rc, "_attempt",
+                        lambda *a, **k: ("ok", {"model": "m", "stop_reason": "end_turn"}))
+    assert rc.complete(Tier.T3, "x") == "ok"
+    assert ft.span.attrs.get("llm.finish_reason") == "end_turn"
+
+
 def test_record_usage_folds_cache_tokens_into_total():
     # #280: cache_read/creation tokens are part of input consumption but reported
     # in separate fields; the recorded total must include them, not undercount.
