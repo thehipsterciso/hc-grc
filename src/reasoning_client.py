@@ -144,7 +144,11 @@ def _submit_bounded(fn):
     global _inflight
     with _inflight_lock:
         if _inflight >= _TIMEOUT_POOL_WORKERS:
-            raise ReasoningError(
+            # Permanent, not transient: every worker is leaked to a hung backend, so
+            # retrying with short backoff just wastes the retry budget before failing
+            # anyway. Fail fast and loud (pass-7) — PermanentReasoningError breaks
+            # complete()'s retry loop immediately.
+            raise PermanentReasoningError(
                 f"reasoning timeout pool saturated ({_inflight}/{_TIMEOUT_POOL_WORKERS} "
                 "workers in-flight) — hung backend call(s) have leaked every worker slot"
             )
@@ -244,6 +248,10 @@ def _ollama(model: str, temperature: float, json_mode: bool) -> Any:
 
 def _t2_complete(prompt: str, system: str | None, temperature: float, model: str,
                  json_mode: bool) -> tuple[str, dict[str, Any]]:
+    # ADR-0002: the prompt is SCF-derived — refuse to send it to a non-loopback
+    # Ollama endpoint (HCGRC_OLLAMA_BASE_URL could point off-box) (pass-7).
+    from .infrastructure.config import require_local_uri
+    require_local_uri(T2_BASE_URL, "Tier-2 Ollama (HCGRC_OLLAMA_BASE_URL)")
     llm = _ollama(model, temperature, json_mode)
     messages: list[tuple[str, str]] = []
     if system:
@@ -369,8 +377,13 @@ async def _t3_async(prompt: str, system: str | None, max_turns: int,
                 # The CLI reports API failures (incl. rate windows) by COMPLETING
                 # the stream with is_error=True / api_error_status set, NOT by
                 # raising. Capture it so a failed run is not returned as success
-                # (pass-4 #1).
-                if getattr(msg, "is_error", False):
+                # (pass-4 #1). But do NOT clobber a rate-limit (429) already captured
+                # from a RateLimitEvent — a trailing ResultMessage with a different
+                # api_error_status would otherwise downgrade the signal and lose the
+                # long-backpressure path (pass-7).
+                if getattr(msg, "is_error", False) and not (
+                    result_error and result_error.get("status") == 429
+                ):
                     result_error = {
                         "status": getattr(msg, "api_error_status", None),
                         "errors": getattr(msg, "errors", None),
@@ -565,7 +578,9 @@ def complete(
                 span.add_event("retry", {"attempt": transient_attempts, "error": str(exc)[:300]})
                 time.sleep(BACKOFF_BASE ** transient_attempts)
                 transient_attempts += 1
-        # Exhausted retries.
+        # Exhausted retries. Record the retry count on the failure span too, for
+        # parity with the success path (pass-7).
+        span.set_attribute("llm.retries", transient_attempts + rate_attempts)
         span.record_exception(last_exc)
         span.set_status(trace.StatusCode.ERROR, str(last_exc))
         raise last_exc
@@ -600,6 +615,14 @@ def complete_json(
         "Respond with ONLY a single valid JSON value and no other text, "
         "no markdown fences, no commentary."
     )
+    # Fall back to the run_id stamped in OTel baggage, so the complete_json span
+    # carries it even when the caller didn't pass it — mirrors complete() (pass-7).
+    if run_id is None:
+        try:
+            from opentelemetry import baggage
+            run_id = baggage.get_baggage("hcgrc.run_id") or None
+        except Exception:
+            run_id = None
     last_exc: ReasoningError | None = None
     # Span the parse-retry loop so bad-JSON regenerations are visible in Phoenix
     # rather than silent (#269).

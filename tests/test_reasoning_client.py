@@ -467,6 +467,74 @@ def test_is_available_t2_handles_network_errors(monkeypatch):
     assert is_available(Tier.T2) is False  # malformed body
 
 
+def test_submit_bounded_saturation_is_permanent(monkeypatch):
+    # pass-7: pool saturation = every worker leaked; it must fail FAST (permanent),
+    # not be retried as a transient error.
+    monkeypatch.setattr(rc, "_inflight", rc._TIMEOUT_POOL_WORKERS)
+    with pytest.raises(rc.PermanentReasoningError, match="saturated"):
+        rc._submit_bounded(lambda: 1)
+
+
+def test_t2_rejects_non_loopback_base_url(monkeypatch):
+    # pass-7: HCGRC_OLLAMA_BASE_URL pointing off-box is an ADR-0002 violation —
+    # SCF-derived prompts must not be sent to a remote Ollama.
+    from src.infrastructure import config
+    monkeypatch.setattr(rc, "T2_BASE_URL", "http://192.168.1.50:11434")
+    with pytest.raises(config.ConfigError, match="not loopback"):
+        rc._t2_complete("p", None, 0.0, "m", False)
+
+
+def _result_message(**kw):
+    from claude_agent_sdk import ResultMessage
+    base = dict(subtype="result", duration_ms=1, duration_api_ms=1, is_error=True,
+                num_turns=1, session_id="s")
+    base.update(kw)
+    return ResultMessage(**base)
+
+
+def test_t3_result_message_error_raises(monkeypatch):
+    # pass-7: an is_error ResultMessage (CLI reports failures by completing the
+    # stream, not raising) must surface — 401 classifies as permanent.
+    pytest.importorskip("claude_agent_sdk")
+    import claude_agent_sdk
+    monkeypatch.setattr(claude_agent_sdk, "query",
+                        _fake_query_yielding(_result_message(api_error_status=401)))
+    with pytest.raises(rc.PermanentReasoningError):
+        rc._run_sync(rc._t3_async("p", None, 1, None))
+
+
+def test_t3_rate_limit_not_overwritten_by_later_result_error(monkeypatch):
+    # pass-7: a RateLimitEvent('rejected') sets a 429 signal; a trailing is_error
+    # ResultMessage with a different status must NOT clobber it (else the long
+    # backpressure path is lost).
+    pytest.importorskip("claude_agent_sdk")
+    import claude_agent_sdk
+
+    async def fake_query(prompt, options):
+        yield RateLimitEvent("rejected")
+        yield _result_message(api_error_status=500)
+
+    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    with pytest.raises(rc.RateLimitError):
+        rc._run_sync(rc._t3_async("p", None, 1, None))
+
+
+def test_complete_records_retries_on_failure(monkeypatch):
+    # pass-7: the failure span records llm.retries too, matching the success path.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    monkeypatch.setattr(rc.time, "sleep", lambda *_: None)
+    ft = _FakeTracer()
+    monkeypatch.setattr(rc, "_tracer", ft)
+
+    def always_fail(*a, **k):
+        raise ReasoningError("down")
+
+    monkeypatch.setattr(rc, "_attempt", always_fail)
+    with pytest.raises(ReasoningError):
+        rc.complete(Tier.T2, "x")
+    assert ft.span.attrs.get("llm.retries") == rc.MAX_RETRIES
+
+
 def test_complete_json_sets_session_id_on_span(monkeypatch):
     # pass-6: the complete_json parent span carries session.id, mirroring complete().
     monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
