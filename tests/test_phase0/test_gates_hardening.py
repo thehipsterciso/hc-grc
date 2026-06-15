@@ -131,10 +131,18 @@ def test_resume_run_approves_gate_1():
     cfg = {"configurable": {"thread_id": "resume-001"}}
     graph.invoke(initial_state(run_id="resume-001"), config=cfg)  # parks at gate_1
 
-    resume_run("resume-001", "approved", "prerequisites met", cp)
+    resume_run("resume-001", "approved", "prerequisites met", cp, gate_id="gate_1")
 
     decision = build_graph(checkpointer=cp).get_state(cfg).values["gate_status"]["gate_1"]["decision"]
     assert decision == "approved"
+
+
+def test_resume_run_requires_gate_id():
+    # pass-9: gate_id is a required keyword arg so the gate-correlation guard can
+    # never be silently disabled by omitting it.
+    cp = MemorySaver()
+    with pytest.raises(TypeError):
+        resume_run("r", "approved", "ok", cp)  # no gate_id
 
 
 def test_resume_run_recovers_from_malformed_decision():
@@ -146,11 +154,11 @@ def test_resume_run_recovers_from_malformed_decision():
     graph.invoke(initial_state(run_id="resume-002"), config=cfg)  # parks at gate_1
 
     # Malformed decision: does not raise, does not record a terminal decision.
-    resume_run("resume-002", "totally-bogus", "x", cp)
+    resume_run("resume-002", "totally-bogus", "x", cp, gate_id="gate_1")
     parked = build_graph(checkpointer=cp).get_state(cfg).values
     assert "gate_1" not in parked.get("gate_status", {})
 
     # Well-formed decision now recovers and finalizes.
-    resume_run("resume-002", "approved", "ok", cp)
+    resume_run("resume-002", "approved", "ok", cp, gate_id="gate_1")
     decided = build_graph(checkpointer=cp).get_state(cfg).values
     assert decided["gate_status"]["gate_1"]["decision"] == "approved"
