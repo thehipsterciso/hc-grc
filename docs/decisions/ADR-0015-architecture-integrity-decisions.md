@@ -100,10 +100,10 @@ Hardware benchmarking is a Phase 0 deliverable, not a Phase 3 decision. Before P
 | Agent | Reason |
 |-------|--------|
 | p1-strm-nlp | Defines NLP similarity measurement approach |
-| p2-domain-clustering | Defines clustering methodology |
-| p3-coverage-diffusion | Defines semantic coverage measurement |
-| p4-gap-analysis | Defines gap analysis methodology |
-| p5-risk-quantification | Defines risk quantification approach |
+| p2-control-topology | Defines control-space topology / community-detection methodology |
+| p3-regulatory-convergence | Defines cross-framework convergence measurement |
+| p4-risk-blindspot | Defines risk-coverage blindspot analysis |
+| p5-ai-governance | Defines AI-governance cross-domain clustering |
 | statistical-analyst | Defines how evidence is weighted and tested |
 | hypothesis-formalizer | Defines how hypotheses are structured for testing |
 
@@ -173,3 +173,7 @@ The Gate 2 payload (split parameters, summary statistics) travels via GitHub iss
 - Agent Evolution AGENT.md: protected agent set constraint
 - P1–P5 and statistical-analyst, hypothesis-formalizer AGENT.md cards: behavioral constraint on prompt modification
 - RUNBOOK.md: create with common run_id cross-store query procedures
+
+## Erratum (2026-06-15)
+
+The §7 protected-agents table previously listed obsolete planning names (p2-domain-clustering, p3-coverage-diffusion, p4-gap-analysis, p5-risk-quantification) that do not match the implemented agent IDs. Corrected to the canonical IDs (p2-control-topology, p3-regulatory-convergence, p4-risk-blindspot, p5-ai-governance) so the protected set actually covers the real agents. GATES.md updated to match. (Re-applies the correction from commit 10b324d, which was absent from HEAD.)

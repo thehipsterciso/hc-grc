@@ -29,7 +29,7 @@ MULTIPLE COMPARISONS:
 RESULT RECORD:
   Every confirmed test produces a typed result record with:
     hypothesis_id, test_name, statistic, p_value, effect_size, ci_lower, ci_upper,
-    n_obs, decision (supported/not-supported), run_id, timestamp_utc, sap_ref
+    n_obs, decision (supported/not-supported), run_id, timestamp_utc, sap_section
 
 See AGENT.md: agents/04-statistical/statistical-analyst/AGENT.md
 """

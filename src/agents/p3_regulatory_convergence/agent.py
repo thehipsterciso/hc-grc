@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from ...state import HCGRCState
-from ..base import BaseResearchAgent
+from ..base import BaseResearchAgent, both_nist_cluster
 
 # Convergence classification types
 ConvergenceType = Literal["genuine", "terminological", "structural", "nist_cluster_internal"]
@@ -102,7 +102,7 @@ class P3RegulatoryConvergenceAgent(BaseResearchAgent):
         """
         Execute one pre-registered confirmatory convergence test on test split.
 
-        Gate 2 approval verified by BaseResearchAgent.__call__.
+        Gate 2 AND Gate 3 approval verified by BaseResearchAgent.__call__ (test-split access requires both: SAP lock at Gate 2, EDA review at Gate 3).
         Requires: state["current_hypothesis_id"] == "H3.[n]"
         """
         raise NotImplementedError(
@@ -117,8 +117,7 @@ class P3RegulatoryConvergenceAgent(BaseResearchAgent):
         Pairs that return True must be tagged NIST_CLUSTER_INTERNAL and
         excluded from cross-framework convergence claims.
         """
-        nist = {"NIST 800-53", "NIST CSF", "NIST 800-171"}
-        return fw_a.upper() in nist and fw_b.upper() in nist
+        return both_nist_cluster(fw_a, fw_b)
 
     def _classify_convergence(
         self,

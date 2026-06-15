@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from ...state import HCGRCState
-from ..base import BaseResearchAgent
+from ..base import BaseResearchAgent, is_nist_cluster_framework
 
 
 class P2ControlTopologyAgent(BaseResearchAgent):
@@ -90,7 +90,7 @@ class P2ControlTopologyAgent(BaseResearchAgent):
         """
         Execute one pre-registered confirmatory test on test split graph.
 
-        Gate 2 approval verified by BaseResearchAgent.__call__.
+        Gate 2 AND Gate 3 approval verified by BaseResearchAgent.__call__ (test-split access requires both: SAP lock at Gate 2, EDA review at Gate 3).
         Requires: state["current_hypothesis_id"] == "H2.[n]"
         """
         raise NotImplementedError(
@@ -106,9 +106,7 @@ class P2ControlTopologyAgent(BaseResearchAgent):
         reports can flag NIST-internal communities.
         """
         framework = node_attrs.get("framework", "")
-        node_attrs["nist_cluster"] = framework.upper() in {
-            "NIST 800-53", "NIST CSF", "NIST 800-171"
-        }
+        node_attrs["nist_cluster"] = is_nist_cluster_framework(framework)
         return node_attrs
 
     def _impute_missing_strength(

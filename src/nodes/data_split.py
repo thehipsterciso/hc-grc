@@ -4,6 +4,8 @@ compute_data_split — deterministic, idempotent SCF corpus partitioning.
 Seed derivation: SHA-256 of the raw manifest file → int.from_bytes() → int seed.
 Same manifest → identical seed → identical split on every independent run.
 This is the idempotency guarantee tested in test_phase0/test_data_split.py.
+(Governed by ADR-0015 — the manifest-hash method is authoritative and supersedes
+any earlier timestamp-based seed language in the methods scaffolding.)
 
 Split strategy: shuffle-and-slice on UNIQUE SCF control IDs (per SAP §7 / issue #60).
 Semantically equivalent to GroupKFold when control_ids contains exactly one entry
@@ -14,7 +16,9 @@ catches list-level duplicates, not the case where the same control's mapping row
 in separate splits. The DataSplitAgent is responsible for deduplication before this call.
 
 No SCF control text appears in both train and test partitions (given the caller contract).
-DataSplitAgent asserts len(set(train_ids) ∩ test_ids) == 0 before writing.
+In Phase 0, data_split_node performs the disjointness assertion
+(len(set(train_ids) ∩ test_ids) == 0) itself, in compute_data_split below; in
+Phase 1+, DataStewardAgent performs the equivalent assertion before writing splits.
 This assertion is logged and is a required Gate 1 artifact.
 
 Split ratios: 70% train / 15% validation / 15% test.

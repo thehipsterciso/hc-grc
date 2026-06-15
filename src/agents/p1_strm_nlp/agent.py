@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from ...state import HCGRCState
-from ..base import BaseResearchAgent
+from ..base import BaseResearchAgent, is_nist_cluster_framework
 
 
 class P1StrmNlpAgent(BaseResearchAgent):
@@ -92,7 +92,8 @@ class P1StrmNlpAgent(BaseResearchAgent):
         """
         Execute one pre-registered confirmatory test on the test split.
 
-        Gate 2 approval verified by BaseResearchAgent.__call__ before this runs.
+        Gate 2 AND Gate 3 approval verified by BaseResearchAgent.__call__ before this
+        runs — test-split access requires both (SAP lock at Gate 2, EDA review at Gate 3).
         Requires: state["current_hypothesis_id"] == "H1.[n]"
         Writes:   analysis/02-confirmatory/H1.[n]_results.parquet
 
@@ -116,7 +117,7 @@ class P1StrmNlpAgent(BaseResearchAgent):
         NIST 800-53, CSF, and 800-171 share authorship. Citing agreement
         between all three as independent validation is a SAP violation.
         """
-        return framework.upper() in {"NIST 800-53", "NIST CSF", "NIST 800-171"}
+        return is_nist_cluster_framework(framework)
 
     def _validate_cross_framework_claim(
         self,

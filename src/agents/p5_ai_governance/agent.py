@@ -107,7 +107,7 @@ class P5AiGovernanceAgent(BaseResearchAgent):
         """
         Execute one pre-registered confirmatory clustering test on test split embeddings.
 
-        Gate 2 approval verified by BaseResearchAgent.__call__.
+        Gate 2 AND Gate 3 approval verified by BaseResearchAgent.__call__ (test-split access requires both: SAP lock at Gate 2, EDA review at Gate 3).
         Requires: state["current_hypothesis_id"] == "H5.[n]"
         UMAP + HDBSCAN parameters locked at Gate 2 — must not re-tune on test split.
         """

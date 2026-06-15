@@ -97,7 +97,7 @@ class P4RiskBlindspotAgent(BaseResearchAgent):
         """
         Execute one pre-registered confirmatory blindspot test on test split.
 
-        Gate 2 approval verified by BaseResearchAgent.__call__.
+        Gate 2 AND Gate 3 approval verified by BaseResearchAgent.__call__ (test-split access requires both: SAP lock at Gate 2, EDA review at Gate 3).
         Requires: state["current_hypothesis_id"] == "H4.[n]"
         """
         raise NotImplementedError(
