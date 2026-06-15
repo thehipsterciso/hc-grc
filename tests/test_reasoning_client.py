@@ -569,6 +569,18 @@ def test_complete_records_retries_on_failure(monkeypatch):
     assert ft.span.attrs.get("llm.retries") == rc.MAX_RETRIES
 
 
+def test_complete_json_records_parse_attempts_on_failure(monkeypatch):
+    # pass-10: json.parse_attempts is recorded on the failure path too, mirroring the
+    # success path (and complete()'s symmetric llm.retries).
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    ft = _FakeTracer()
+    monkeypatch.setattr(rc, "_tracer", ft)
+    monkeypatch.setattr(rc, "_attempt", lambda *a, **k: ("not json at all", {"model": "m"}))
+    with pytest.raises(ReasoningError):
+        rc.complete_json(Tier.T2, "x")
+    assert ft.span.attrs.get("json.parse_attempts") == rc.MAX_RETRIES + 1
+
+
 def test_complete_json_sets_session_id_on_span(monkeypatch):
     # pass-6: the complete_json parent span carries session.id, mirroring complete().
     monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
