@@ -83,6 +83,19 @@ def _validate_config(cfg: Any, source: str) -> dict[str, Any]:
             if not isinstance(node, dict) or key not in node:
                 raise ConfigError(f"{source}: missing required config key '{path}'.")
             node = node[key]
+        # A key present but null (YAML `key:` with no value) is as broken as a
+        # missing one — it sails through the presence check then blows up downstream
+        # as a TypeError. Reject it here (pass-7).
+        if node is None:
+            raise ConfigError(f"{source}: required config key '{path}' is null.")
+
+    # checkpointing.backend selects the checkpointer; an unrecognized value silently
+    # falls through to the Postgres path. Validate the enum at load (pass-7).
+    backend = cfg["checkpointing"]["backend"]
+    if backend not in ("memory", "postgres"):
+        raise ConfigError(
+            f"{source}: checkpointing.backend must be 'memory' or 'postgres', got {backend!r}."
+        )
 
     # ADR-0002 fail-fast: enforce loopback/local on every host/URI value at LOAD
     # time, not just at point-of-use, so a misconfigured platform.yaml is rejected

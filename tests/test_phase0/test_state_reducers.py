@@ -32,6 +32,19 @@ def test_merge_hypotheses_dedups_by_id_latest_wins():
     assert _merge_hypotheses([{"id": "h1", "v": 1}], [{"id": "h1", "v": 2}]) == [{"id": "h1", "v": 2}]
 
 
+def test_merge_hypotheses_dedups_by_hypothesis_id():
+    # pass-7: the canonical id field is 'hypothesis_id' (FormalHypothesis / SAP);
+    # keying on 'id' alone silently never matched.
+    out = _merge_hypotheses([{"hypothesis_id": "H1.1", "v": 1}], [{"hypothesis_id": "H1.1", "v": 2}])
+    assert out == [{"hypothesis_id": "H1.1", "v": 2}]
+
+
+def test_merge_hypotheses_ignores_non_dict_entries():
+    # Non-dict entries are kept as-is, not crashed on.
+    assert _merge_hypotheses([], ["not-a-dict", {"hypothesis_id": "H1.1"}]) == [
+        "not-a-dict", {"hypothesis_id": "H1.1"}]
+
+
 def test_merge_hypotheses_keeps_entries_without_id():
     assert _merge_hypotheses([], [{"x": 1}, {"x": 2}]) == [{"x": 1}, {"x": 2}]
 

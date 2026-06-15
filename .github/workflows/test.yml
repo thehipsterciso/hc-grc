@@ -50,8 +50,13 @@ jobs:
       - name: Install CI dependencies
         run: pip install -r requirements-ci.txt
 
-      - name: Run Phase 0 tests
-        run: python -m pytest tests/test_phase0/ -v --tb=short
+      - name: Run the test suite
+        # Run ALL tests, not just tests/test_phase0/ — the reasoning_client,
+        # observability, and infrastructure suites were never gated by CI (pass-7).
+        # Backend-dependent tests (claude-agent-sdk, phoenix.otel, mlflow) are
+        # importorskip-guarded so they no-op in the lean CI env; Postgres is provided
+        # by the service container above.
+        run: python -m pytest tests/ -v --tb=short
 
       - name: Check for ruff lint errors
         run: |

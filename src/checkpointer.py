@@ -192,7 +192,14 @@ def get_checkpointer(use_memory: bool = False):
                     try:
                         PostgresSaver(conn).setup()  # DDL on the locked connection
                     finally:
-                        conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+                        # Best-effort unlock: if this raised it would MASK a setup()
+                        # exception (the one worth surfacing). The advisory lock is
+                        # session-scoped and auto-releases when the connection returns
+                        # to the pool, so swallowing here is safe (pass-7).
+                        try:
+                            conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+                        except Exception:
+                            pass
                 _INITIALIZED_CONN_STRS.add(conn_str)
         return PostgresSaver(pool)
     except Exception as e:

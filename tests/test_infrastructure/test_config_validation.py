@@ -92,3 +92,27 @@ def test_require_loopback_accepts_loopback(host):
 def test_require_loopback_rejects_remote(host):
     with pytest.raises(config.ConfigError, match="not loopback"):
         config.require_loopback(host, "x")
+
+
+def test_validate_rejects_null_required_value():
+    # pass-7: a key present but null sails through the presence check then TypeErrors
+    # downstream — reject it at load.
+    cfg = _valid_cfg()
+    cfg["checkpointing"]["database"] = None
+    with pytest.raises(config.ConfigError, match="is null"):
+        config._validate_config(cfg, "test")
+
+
+@pytest.mark.parametrize("backend", ["redis", "sqlite", "", "Postgres"])
+def test_validate_rejects_unknown_checkpointing_backend(backend):
+    cfg = _valid_cfg()
+    cfg["checkpointing"]["backend"] = backend
+    with pytest.raises(config.ConfigError, match="backend"):
+        config._validate_config(cfg, "test")
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_validate_accepts_known_checkpointing_backend(backend):
+    cfg = _valid_cfg()
+    cfg["checkpointing"]["backend"] = backend
+    assert config._validate_config(cfg, "test")

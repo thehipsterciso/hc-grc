@@ -25,6 +25,7 @@ Passes are never edited after they are written. New passes are appended.
 | 4 | 2026-06-13 | 30 (3H/13M/14L) | 30 | ✅ complete (batch 15 cleared the tail; all fixes adversarially reviewed) |
 | 5 | 2026-06-15 | 29 (0C/6H/13M/10L) | 29 | ✅ complete (batch 16; all fixes adversarially reviewed, 0 problems) |
 | 6 | 2026-06-15 | 11 (0C/3H/4M/4L) | 11 | ✅ complete (batch 17; all fixes adversarially reviewed) |
+| 7 | 2026-06-15 | 28 raw → 23 actioned | 23 | ✅ complete (batch 18; 5 declined as WONTFIX w/ rationale — see below) |
 
 ---
 
@@ -254,6 +255,56 @@ atexit handler.
 
 ---
 
+## Pass 7 — 2026-06-15
+
+**Re-audit** (run `wf_f132c055-0dc`, 45 agents) on `hardening/pass-7`. Raw output: 28
+confirmed (0C/13H/9M/6L) from 33 candidates. On triage the raw count was inflated —
+test-coverage gaps were labelled "high", several findings duplicated each other
+(#2≈#14, #7≈#9, #4≈#22≈#23), and one (#11) contradicted a deliberate earlier fix.
+The genuine actionable set was 23; fixed in **batch 18** (reviewed `wf_fad61cf1-29e`,
+9 reviewers, 0 problems).
+
+### Fix batch 18 — genuine findings
+- **CI**: the suite ran only `tests/test_phase0/` — the reasoning_client /
+  observability / infrastructure tests never gated merges. CI now runs `tests/`
+  (backend tests are importorskip-guarded; Postgres service already provisioned).
+  *This was the single most valuable finding of the pass.*
+- langgraph/state: `_merge_hypotheses` keyed on `id` but the canonical field is
+  `hypothesis_id` (dedup silently never fired) — now keys on `hypothesis_id` then
+  `id`, robust to None/non-dict.
+- reasoning_client: a trailing is_error ResultMessage no longer clobbers an
+  already-captured 429 RateLimitEvent; pool saturation is now a
+  PermanentReasoningError (fail fast, no retry); `T2_BASE_URL` (Ollama) is
+  loopback-validated (ADR-0002); `complete_json` reads run_id from baggage like
+  `complete()`; `llm.retries` recorded on the failure span too.
+- checkpointer: the advisory-lock `unlock` in `finally` is wrapped so it cannot mask
+  a `setup()` exception.
+- config: required keys with `null` values are rejected at load; `checkpointing.backend`
+  is enum-validated (memory|postgres).
+- deps: `psycopg[binary,pool]>=3.2,<4` upper bound added to requirements.txt (parity).
+- tests: +14 (all of the above; now actually run in CI).
+
+### Declined (accepted / WONTFIX) — future audits should respect these
+- **Exporter flush timeout = 2s "too aggressive"** (obs-wiring): intentional — pass-4
+  #277 set it to bound shutdown when Phoenix is down; the retry concern is negligible
+  for a best-effort shutdown flush. Keep 2s.
+- **SIGTERM handler "masks flush exceptions"** (obs-lifecycle): intentional best-effort;
+  `sys.exit(0)` in `finally` is the correct shutdown behavior. A failed flush must not
+  stop the process from exiting.
+- **MLflow run_id tagging "documented but not implemented"** (obs-completeness): the
+  docstring documents a *caller* responsibility (`mlflow.set_tag("run_id", …)`), not a
+  defect in `mlflow_setup`.
+- **Defensive code for an undefined message `status` field** (lc-t3-sdk): the existing
+  `getattr(..., None)` chain is already None-safe; speculative.
+- **Loopback set rejects 127.0.0.0/8** (xc-config): the three-host set
+  {localhost,127.0.0.1,::1} is the deliberate, standard allow-list; broadening to a
+  regex range adds parsing risk for negligible benefit.
+
+**Pass 7 result: 23/23 actioned, 179 tests passing.** Pass 8 re-audits with a
+stricter severity bar and the WONTFIX list above respected.
+
+---
+
 ## Convergence status
 
 | Pass | Confirmed | High+ | Fixed |
@@ -264,8 +315,13 @@ atexit handler.
 | 4 | 30 | 3 | 30 ✅ |
 | 5 | 29 | 6 | 29 ✅ |
 | 6 | 11 | 3 | 11 ✅ |
+| 7 | 23 (28 raw) | 13 raw → ~7 real | 23 ✅ |
 
-**Critical & high findings: eliminated and verified in every pass.** Trend
-39→33→37→30→29→11; highs 7→5→5→3→6→3. Each pass still surfaces real defects
-(pass 6 closed another ADR-0002 data-sovereignty gap), so the loop continues. Next:
-pass 7 (terminates when a pass yields zero confirmed).
+**Critical & high findings: eliminated and verified in every pass.** Genuine-defect
+trend 39→33→37→30→29→11→~12; pass 7's raw spike to 28/13H was severity inflation +
+duplicates (triaged down to 23 actioned, 5 WONTFIX). Each pass still surfaces some
+real defects (pass 6: ADR-0002 checkpointer gap; pass 7: most tests weren't run in
+CI, plus a latent dedup-key bug), so the loop continues — but it is approaching the
+noise floor where remaining findings are speculative/coverage rather than live bugs.
+Termination = a pass yielding zero confirmed real defects (contested/WONTFIX items,
+recorded above, don't count). Next: pass 8 with a stricter bar.

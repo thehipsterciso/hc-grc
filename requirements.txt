@@ -67,7 +67,7 @@ claude-agent-sdk>=0.2.101,<0.3
 
 # Database (PostgresSaver) — requires psycopg 3, NOT psycopg2.
 # langgraph-checkpoint-postgres >=2.x builds its saver on psycopg 3.
-psycopg[binary,pool]>=3.2
+psycopg[binary,pool]>=3.2,<4
 
 # Observability (local, self-hosted — LangSmith disqualified, SaaS-only).
 # Upper-bounded for reproducible installs (#243); a full lockfile is the next step.

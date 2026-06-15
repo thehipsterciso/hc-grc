@@ -43,15 +43,25 @@ def _merge_artifacts(a: list[str], b: list[str]) -> list[str]:
     return out
 
 
-def _merge_hypotheses(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Append b onto a, deduping by hypothesis 'id' (latest wins, position kept).
+def _hypothesis_key(h: Any) -> Any:
+    """The dedup key for a hypothesis dict. The canonical id field is 'hypothesis_id'
+    (FormalHypothesis / SAP H[module].[n]); 'id' is accepted as a fallback. Keying on
+    'id' alone silently never matched, defeating dedup (pass-7)."""
+    if not isinstance(h, dict):
+        return None
+    return h.get("hypothesis_id") or h.get("id")
 
-    Entries without an 'id' are kept as-is. Prevents a Gate-2 reject → re-formalize
-    loop from accumulating duplicate hypotheses into the pre-registered set."""
+
+def _merge_hypotheses(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Append b onto a, deduping by hypothesis_id (latest wins, position kept).
+
+    Entries without an id (or non-dict entries) are kept as-is. Prevents a Gate-2
+    reject → re-formalize loop from accumulating duplicate hypotheses into the
+    pre-registered set."""
     merged = list(a)
-    index = {h["id"]: i for i, h in enumerate(merged) if isinstance(h, dict) and h.get("id")}
+    index = {k: i for i, h in enumerate(merged) if (k := _hypothesis_key(h)) is not None}
     for h in b:
-        hid = h.get("id") if isinstance(h, dict) else None
+        hid = _hypothesis_key(h)
         if hid is not None and hid in index:
             merged[index[hid]] = h
         else:
