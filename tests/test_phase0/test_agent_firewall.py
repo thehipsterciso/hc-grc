@@ -13,6 +13,8 @@ import pytest
 from src.agents.base import (
     SAPViolationError,
     assert_confirmatory_gates_approved,
+    assert_exploratory_artifacts,
+    assert_hypotheses_unlocked,
     both_nist_cluster,
     is_nist_cluster_framework,
 )
@@ -84,3 +86,32 @@ def test_is_nist_cluster_rejects_non_cluster(fw):
 def test_both_nist_cluster():
     assert both_nist_cluster("NIST 800-53", "NIST CSF") is True
     assert both_nist_cluster("NIST 800-53", "ISO 27001") is False
+
+
+# ── EXP_ artifact enforcement (#20) ───────────────────────────────────────────
+
+
+def test_exploratory_artifacts_require_exp_prefix():
+    # Conforming names (incl. full paths) pass.
+    assert_exploratory_artifacts(["EXP_P1_similarity.parquet",
+                                  "analysis/01-exploratory/EXP_P2_graph.graphml"]) is None
+    assert_exploratory_artifacts([]) is None
+    # Any non-EXP_ artifact is an integrity violation.
+    with pytest.raises(SAPViolationError, match="EXP_"):
+        assert_exploratory_artifacts(["P1_results.parquet"])
+    with pytest.raises(SAPViolationError, match="EXP_"):
+        assert_exploratory_artifacts(["EXP_ok.parquet", "leaked_findings.parquet"])
+
+
+# ── hypothesis lock after Gate 2 (#21) ────────────────────────────────────────
+
+
+def test_hypotheses_unlocked_before_gate2():
+    assert_hypotheses_unlocked(_state_with_gates()) is None              # no gate_2
+    assert_hypotheses_unlocked(_state_with_gates(gate_2="rejected")) is None  # not locked
+    assert_hypotheses_unlocked(_state_with_gates(gate_2="deferred")) is None
+
+
+def test_hypotheses_locked_after_gate2_approval():
+    with pytest.raises(SAPViolationError, match="locked"):
+        assert_hypotheses_unlocked(_state_with_gates(gate_2="approved"))
