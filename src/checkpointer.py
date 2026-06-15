@@ -53,12 +53,22 @@ _atexit_registered = False
 _INITIALIZED_CONN_STRS: set[str] = set()
 
 
+def _safe_close(pool) -> None:
+    """Close one pool, swallowing errors so a single failing close() does not abort
+    cleanup of the remaining pools at interpreter exit (pass-6). close() ultimately
+    calls a C finish() that can raise."""
+    try:
+        pool.close()
+    except Exception:
+        pass
+
+
 def _register_pool_cleanup(pool) -> None:
     global _atexit_registered
     with _init_lock:
         _OPEN_POOLS.append(pool)
         if not _atexit_registered:
-            atexit.register(lambda: [p.close() for p in _OPEN_POOLS])
+            atexit.register(lambda: [_safe_close(p) for p in _OPEN_POOLS])
             _atexit_registered = True
 
 # ── Connection string ─────────────────────────────────────────────────────────
@@ -70,19 +80,29 @@ def get_postgres_connection_string() -> str:
     Precedence: HCGRC_POSTGRES_URL env var → the checkpointing.{host,port,database}
     section of platform.yaml → localhost default. This makes the platform.yaml
     checkpointing config live instead of dead (#225). Never logged, never committed.
+
+    ADR-0002: the resolved URI MUST point at a loopback host — graph state holds the
+    full corpus analysis / hypotheses / gate decisions and must not leave the box.
+    The env-var path bypasses config-load validation, so it is guarded here too
+    (point-of-use defense-in-depth, mirroring Qdrant/MLflow) (pass-6).
     """
+    from .infrastructure.config import require_local_uri
+
     env_url = os.environ.get("HCGRC_POSTGRES_URL")
     if env_url:
-        return env_url
+        return require_local_uri(env_url, "checkpointing (HCGRC_POSTGRES_URL)")
     try:
         from .infrastructure.config import load_platform_config
         cp = load_platform_config().get("checkpointing", {}) or {}
         host = cp.get("host", "localhost")
         port = cp.get("port", 5432)
         database = cp.get("database", "hcgrc")
-        return f"postgresql://{host}:{port}/{database}"
+        url = f"postgresql://{host}:{port}/{database}"
     except Exception:
         return "postgresql://localhost:5432/hcgrc"
+    # Validate OUTSIDE the try so a non-loopback host raises rather than being
+    # masked by the localhost fallback.
+    return require_local_uri(url, "checkpointing")
 
 
 def configured_checkpointer():

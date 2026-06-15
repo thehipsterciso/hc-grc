@@ -53,6 +53,9 @@ mlflow>=3.1,<4
 # resolved to 1.x/3.x, making installs non-reproducible (Hardening pass 1, #13).
 langgraph>=1.2,<2
 langgraph-checkpoint-postgres>=3.1,<4
+# Pin the checkpoint core explicitly so production resolves the same major CI tests
+# against (parity principle, pass-2 #191); the postgres saver needs >=4.1,<5 (pass-6).
+langgraph-checkpoint>=4.1,<5
 langchain-core>=1.4,<2
 
 # LLM execution routing (ADR-0016) — reasoning_client backends.

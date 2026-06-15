@@ -289,21 +289,38 @@ def test_run_sync_with_running_loop(monkeypatch):
     assert rc._run_sync(coro()) == 9
 
 
-def test_t3_detects_rate_limit_event(monkeypatch):
-    # pass-5: the SDK reports a rate window by EMITTING a RateLimitEvent in the
-    # stream (not by raising); _t3_async must classify it as a RateLimitError.
-    pytest.importorskip("claude_agent_sdk")
+class RateLimitEvent:
+    """Mirrors the SDK shape (class name matters: code matches type(msg).__name__):
+    a RateLimitEvent carrying rate_limit_info.status."""
+    def __init__(self, status):
+        self.rate_limit_info = type("RLI", (), {"status": status})()
 
-    class RateLimitEvent:
-        pass
 
+def _fake_query_yielding(event):
     async def fake_query(prompt, options):
-        yield RateLimitEvent()
+        yield event
+    return fake_query
 
+
+def test_t3_rejected_rate_limit_event_raises(monkeypatch):
+    # pass-6: only rate_limit_info.status == 'rejected' is a hard rate window.
+    pytest.importorskip("claude_agent_sdk")
     import claude_agent_sdk
-    monkeypatch.setattr(claude_agent_sdk, "query", fake_query)
+    monkeypatch.setattr(claude_agent_sdk, "query", _fake_query_yielding(RateLimitEvent("rejected")))
     with pytest.raises(rc.RateLimitError):
         rc._run_sync(rc._t3_async("p", None, 1, None))
+
+
+@pytest.mark.parametrize("status", ["allowed", "allowed_warning"])
+def test_t3_non_rejected_rate_limit_event_does_not_error(monkeypatch, status):
+    # pass-6: 'allowed'/'allowed_warning' are informational — they must NOT trigger
+    # the backpressure path. The stream then has no text, so the only error is the
+    # empty-reply one from _t3_complete, NOT a RateLimitError.
+    pytest.importorskip("claude_agent_sdk")
+    import claude_agent_sdk
+    monkeypatch.setattr(claude_agent_sdk, "query", _fake_query_yielding(RateLimitEvent(status)))
+    text, meta = rc._run_sync(rc._t3_async("p", None, 1, None))
+    assert text == ""  # no rate error raised; just an empty drain
 
 
 def test_t3_sets_dontask_permission_mode(monkeypatch):
@@ -428,3 +445,33 @@ def test_is_available_t3_requires_cli_and_creds(monkeypatch):
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/local/bin/claude")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
     assert is_available(Tier.T3) is True
+
+
+def test_is_available_t2_handles_network_errors(monkeypatch):
+    # pass-6: a wedged/absent Ollama must degrade to False, not raise — covers the
+    # urlopen-raises, non-200, and malformed-JSON branches.
+    import urllib.error
+    import urllib.request
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+
+    def _raise(*a, **k):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise)
+    assert is_available(Tier.T2) is False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _FakeResp(503, b""))
+    assert is_available(Tier.T2) is False  # server error status
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _FakeResp(200, b"not json"))
+    assert is_available(Tier.T2) is False  # malformed body
+
+
+def test_complete_json_sets_session_id_on_span(monkeypatch):
+    # pass-6: the complete_json parent span carries session.id, mirroring complete().
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    ft = _FakeTracer()
+    monkeypatch.setattr(rc, "_tracer", ft)
+    monkeypatch.setattr(rc, "complete", lambda *a, **k: '{"ok": 1}')
+    assert rc.complete_json(Tier.T2, "x", run_id="run-7") == {"ok": 1}
+    assert ft.span.attrs.get("session.id") == "run-7"

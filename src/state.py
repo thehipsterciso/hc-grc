@@ -20,10 +20,27 @@ Phase = Literal["phase_0", "phase_1", "phase_2"]
 # Gate identifiers 1–5
 GateID = Literal["gate_1", "gate_2", "gate_3", "gate_4", "gate_5"]
 
-GateDecision = Literal["pending", "approved", "rejected", "deferred"]
+# Only these three decisions ever exist: the operator-response validator
+# (_VALID_DECISIONS) rejects anything else, so the type reflects what can actually
+# be written. ('pending' was never produced or routed on — removed pass-6.)
+GateDecision = Literal["approved", "rejected", "deferred"]
 
 
 # ── Reducers ──────────────────────────────────────────────────────────────────
+
+
+def _merge_artifacts(a: list[str], b: list[str]) -> list[str]:
+    """Append b onto a, dropping any value already present in a OR earlier in b.
+    Order-preserving, O(n+m). The previous `x not in set(a)` deduped against a but
+    not within b, so a single agent returning a duplicate path slipped through —
+    violating the 'deduped on merge' contract (pass-6)."""
+    seen = set(a)
+    out = list(a)
+    for x in b:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
 
 
 def _merge_hypotheses(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -118,7 +135,7 @@ class HCGRCState(TypedDict):
     # a set so the merge is O(n+m), not O(n*m), as the artifact list grows (pass-5).
     # eda_agent_statuses: per-agent completion records.
     # Keys: agent_id, status ("completed"|"stub_pending"|"failed"), note, timestamp_utc
-    eda_artifacts: Annotated[list[str], lambda a, b: (lambda seen: a + [x for x in b if x not in seen])(set(a))]
+    eda_artifacts: Annotated[list[str], _merge_artifacts]
     eda_agent_statuses: Annotated[list[dict[str, Any]], lambda a, b: a + b]
 
     # ── Formalized hypothesis set (append, deduped by id) ─────────────────────
