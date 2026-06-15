@@ -8,9 +8,10 @@
 # with HCGRC_DISABLE_REASONING=1 and imports them lazily, so they are never needed.
 langgraph>=1.2,<2
 langgraph-checkpoint-postgres>=3.1,<4
-# Pin the checkpoint core to the same major the postgres saver needs so the CI
-# resolver cannot drift it down to a 2.x that breaks the saver (#260).
-langgraph-checkpoint>=4,<5
+# Pin the checkpoint core to the exact floor the postgres saver needs
+# (langgraph-checkpoint-postgres 3.1 requires >=4.1,<5) so CI and production resolve
+# the same version — parity (#260, pass-2 #191; floor corrected pass-6).
+langgraph-checkpoint>=4.1,<5
 # psycopg (pool + binary) backs the pooled PostgresSaver now that the checkpointer
 # durability tests run against a Postgres service container in CI (#260). Floor
 # matches the production requirements.txt (>=3.2) so CI exercises the same minor

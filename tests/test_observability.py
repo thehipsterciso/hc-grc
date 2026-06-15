@@ -18,6 +18,41 @@ def test_bootstrap_noop_when_disabled(monkeypatch):
     assert ps.bootstrap_observability() is None
 
 
+def test_bootstrap_returns_none_when_cfg_raises(monkeypatch):
+    # pass-6: documented graceful degradation — a broken config must yield None,
+    # never raise out of the run entrypoint.
+    monkeypatch.delenv("HCGRC_DISABLE_TRACING", raising=False)
+    monkeypatch.setattr(ps, "_PROVIDER", None)
+
+    def boom():
+        raise RuntimeError("bad config")
+
+    monkeypatch.setattr(ps, "_phoenix_cfg", boom)
+    assert ps.bootstrap_observability() is None
+
+
+def test_bootstrap_returns_none_when_instrument_raises(monkeypatch):
+    # pass-6: a failure inside instrument_langchain (missing deps, server down at
+    # registration) must degrade to None, not propagate.
+    monkeypatch.delenv("HCGRC_DISABLE_TRACING", raising=False)
+    monkeypatch.setattr(ps, "_PROVIDER", None)
+    monkeypatch.setattr(ps, "_phoenix_cfg",
+                        lambda: {"enabled": True, "host": "localhost", "port": 6006})
+
+    def boom():
+        raise RuntimeError("instrument failed")
+
+    monkeypatch.setattr(ps, "instrument_langchain", boom)
+    assert ps.bootstrap_observability() is None
+
+
+def test_bootstrap_noop_when_cfg_disabled(monkeypatch):
+    monkeypatch.delenv("HCGRC_DISABLE_TRACING", raising=False)
+    monkeypatch.setattr(ps, "_PROVIDER", None)
+    monkeypatch.setattr(ps, "_phoenix_cfg", lambda: {"enabled": False})
+    assert ps.bootstrap_observability() is None
+
+
 def test_instrument_is_idempotent(monkeypatch):
     # With a provider already cached, instrument_langchain must return it without
     # re-registering / re-instrumenting (which would duplicate every span).

@@ -61,6 +61,13 @@ def test_eda_artifacts_reducer_preserves_order():
     assert r(["x"], ["y", "x", "z"]) == ["x", "y", "z"]
 
 
+def test_eda_artifacts_reducer_dedupes_within_new_batch():
+    # pass-6: duplicates WITHIN the incoming batch must also be dropped, not just
+    # against the existing list.
+    r = _reducer("eda_artifacts")
+    assert r(["a"], ["b", "b", "c", "a"]) == ["a", "b", "c"]
+
+
 def test_gate_status_reducer_merges_by_key():
     r = _reducer("gate_status")
     assert r({"gate_1": {"d": 1}}, {"gate_2": {"d": 2}}) == {"gate_1": {"d": 1}, "gate_2": {"d": 2}}

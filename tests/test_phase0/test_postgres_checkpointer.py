@@ -122,3 +122,74 @@ def test_get_checkpointer_raises_helpful_error_on_connection_failure(monkeypatch
     monkeypatch.setattr(psycopg_pool, "ConnectionPool", boom)
     with pytest.raises(RuntimeError, match="PostgresSaver connection failed"):
         get_checkpointer(use_memory=False)
+
+
+def test_connection_string_rejects_remote_env_url(monkeypatch):
+    # #6/#11 (pass-6): HCGRC_POSTGRES_URL bypasses config-load validation, so a
+    # remote host must be rejected at the point of use (ADR-0002).
+    from src.infrastructure import config
+    monkeypatch.setenv("HCGRC_POSTGRES_URL", "postgresql://remote.example.com:5432/hcgrc")
+    with pytest.raises(config.ConfigError, match="not loopback"):
+        get_postgres_connection_string()
+
+
+def test_connection_string_accepts_loopback_env_url(monkeypatch):
+    monkeypatch.setenv("HCGRC_POSTGRES_URL", "postgresql://localhost:5432/hcgrc")
+    assert get_postgres_connection_string() == "postgresql://localhost:5432/hcgrc"
+
+
+def test_safe_close_swallows_errors_and_continues():
+    # #3 (pass-6): one pool whose close() raises must not abort cleanup of the rest.
+    import src.checkpointer as cp_mod
+    closed = []
+
+    class _Pool:
+        def __init__(self, bad):
+            self.bad = bad
+
+        def close(self):
+            if self.bad:
+                raise RuntimeError("close boom")
+            closed.append(self)
+
+    pools = [_Pool(bad=True), _Pool(bad=False)]
+    # Mirror the registered atexit handler; the good pool must still be closed.
+    [cp_mod._safe_close(p) for p in pools]
+    assert len(closed) == 1
+
+
+def test_get_checkpointer_setup_once_under_concurrency(monkeypatch):
+    # #8 (pass-6): _init_lock must make setup() run exactly once even when many
+    # threads call get_checkpointer() simultaneously.
+    _require_postgres()
+    import threading
+
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    import src.checkpointer as cp_mod
+
+    cp_mod._INITIALIZED_CONN_STRS.clear()
+    calls = {"n": 0}
+    count_lock = threading.Lock()
+    orig = PostgresSaver.setup
+
+    def counting(self):
+        with count_lock:
+            calls["n"] += 1
+        return orig(self)
+
+    monkeypatch.setattr(PostgresSaver, "setup", counting)
+    barrier = threading.Barrier(5)
+    results = []
+
+    def worker():
+        barrier.wait()  # release all threads at once
+        results.append(get_checkpointer(use_memory=False))
+
+    threads = [threading.Thread(target=worker) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert calls["n"] == 1  # setup ran exactly once despite 5 concurrent callers
+    assert len(results) == 5

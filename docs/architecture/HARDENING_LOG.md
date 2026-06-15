@@ -24,6 +24,7 @@ Passes are never edited after they are written. New passes are appended.
 | 3 | 2026-06-13 | 37 (5H/20M/12L) | 37 | ✅ complete |
 | 4 | 2026-06-13 | 30 (3H/13M/14L) | 30 | ✅ complete (batch 15 cleared the tail; all fixes adversarially reviewed) |
 | 5 | 2026-06-15 | 29 (0C/6H/13M/10L) | 29 | ✅ complete (batch 16; all fixes adversarially reviewed, 0 problems) |
+| 6 | 2026-06-15 | 11 (0C/3H/4M/4L) | 11 | ✅ complete (batch 17; all fixes adversarially reviewed) |
 
 ---
 
@@ -221,6 +222,38 @@ PR-#183 merge, on a dedicated `hardening/pass-5` branch (new per-pass cadence).
 
 ---
 
+## Pass 6 — 2026-06-15
+
+**Re-audit** (run `wf_38900df8-d1c`, 26 agents) on branch `hardening/pass-6`. 11
+confirmed (0 critical, 3 high, 4 medium, 4 low) after 3 rejected. The trend keeps
+falling (29→11); the highs were two real ADR-0002 gaps plus a non-exception-safe
+atexit handler.
+
+### Fix batch
+- **Batch 17 — clear all 11** (this batch): each fix adversarially reviewed (run
+  `wf_1f3a57ac-efd`, 8 reviewers) — 1 problem caught (a CI/prod version-bound
+  asymmetry) and fixed before commit.
+  - security/ADR-0002: `get_postgres_connection_string()` now validates the resolved
+    URI via `require_local_uri` — both the `HCGRC_POSTGRES_URL` env path (which
+    bypasses config-load validation) and the config-built URL — so checkpoint state
+    cannot be sent to a remote Postgres (a real data-sovereignty hole).
+  - langgraph: `_safe_close` makes the atexit pool cleanup exception-safe (one failing
+    `close()` no longer aborts the rest); `eda_artifacts` reducer now dedups WITHIN the
+    incoming batch too (flaw in the pass-5 set-dedup fix); removed unused `pending`
+    from the `GateDecision` literal.
+  - reasoning_client: RateLimitEvent handling now keys on `rate_limit_info.status` —
+    only `rejected` triggers backpressure, `allowed`/`allowed_warning` are ignored
+    (SDK contract); `session.id` added to the complete_json span.
+  - config/CI: explicit `langgraph-checkpoint>=4.1,<5` in requirements.txt AND
+    requirements-ci.txt (the saver requires >=4.1; CI/prod parity restored).
+  - tests: +12 (rate-limit status discrimination, session.id, safe-close, connection
+    -string loopback, eda within-batch dedup, is_available network errors, bootstrap
+    error recovery, concurrent setup-once under a thread barrier).
+
+**Pass 6 result: 11/11 fixed, 165 tests passing.** Pass 7 re-audits again.
+
+---
+
 ## Convergence status
 
 | Pass | Confirmed | High+ | Fixed |
@@ -230,8 +263,9 @@ PR-#183 merge, on a dedicated `hardening/pass-5` branch (new per-pass cadence).
 | 3 | 37 | 5 | 37 |
 | 4 | 30 | 3 | 30 ✅ |
 | 5 | 29 | 6 | 29 ✅ |
+| 6 | 11 | 3 | 11 ✅ |
 
-**Critical & high findings: eliminated and verified in every pass.** 174 issues
-total (#144–#283 + pass-5's 29); all fixed. Trend 39→33→37→30→29; highs 7→5→5→3→6
-(pass 5's highs were mostly latent ADR-0002 gaps + flaws in prior fixes). Next:
-pass 6 (terminates when a pass yields zero confirmed).
+**Critical & high findings: eliminated and verified in every pass.** Trend
+39→33→37→30→29→11; highs 7→5→5→3→6→3. Each pass still surfaces real defects
+(pass 6 closed another ADR-0002 data-sovereignty gap), so the loop continues. Next:
+pass 7 (terminates when a pass yields zero confirmed).

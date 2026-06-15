@@ -336,11 +336,19 @@ async def _t3_async(prompt: str, system: str | None, max_turns: int,
     async def _drain():
         nonlocal result_error
         async for msg in query(prompt=prompt, options=opts):
-            # The SDK may emit a first-class RateLimitEvent (status='rejected')
-            # ahead of / instead of a ResultMessage error — treat it as a rate
-            # window so the long backpressure path runs, not fast retry (#266).
-            if type(msg).__name__ == "RateLimitEvent" or getattr(msg, "status", None) == "rejected":
-                result_error = {"status": 429, "errors": ["RateLimitEvent"], "stop_reason": "rate_limit"}
+            # The SDK emits a first-class RateLimitEvent ahead of / instead of a
+            # ResultMessage error. ONLY rate_limit_info.status == 'rejected' is a hard
+            # rate window — 'allowed'/'allowed_warning' are informational and must NOT
+            # trigger the 30s+ backpressure path (pass-6, SDK contract). Keep a generic
+            # status=='rejected' fallback for other rejected-message shapes (#266).
+            if type(msg).__name__ == "RateLimitEvent":
+                rl_status = getattr(getattr(msg, "rate_limit_info", None), "status", None)
+                if rl_status == "rejected":
+                    result_error = {"status": 429, "errors": ["RateLimitEvent"],
+                                    "stop_reason": "rate_limit"}
+                continue
+            if getattr(msg, "status", None) == "rejected":
+                result_error = {"status": 429, "errors": ["rejected"], "stop_reason": "rate_limit"}
                 continue
             if isinstance(msg, AssistantMessage):
                 if getattr(msg, "model", None):
@@ -599,6 +607,7 @@ def complete_json(
         span.set_attribute("hcgrc.tier", tier.value)
         if run_id:
             span.set_attribute("hcgrc.run_id", run_id)
+            span.set_attribute("session.id", run_id)  # mirror complete() (pass-6)
         if agent_id:
             # Mirror complete()'s child span so the parent carries the same
             # correlation id, not just its children (pass-5).
