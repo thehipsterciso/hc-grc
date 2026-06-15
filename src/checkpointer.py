@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import re
 import threading
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -51,6 +52,38 @@ _atexit_registered = False
 # migration version query at each run start. Bootstrap once per process per schema;
 # the advisory lock still guards the first-time cross-process migration race (#276).
 _INITIALIZED_CONN_STRS: set[str] = set()
+
+
+# Strips `://user:password@` (URI userinfo) from any URI-like substring. Allows '/'
+# inside the userinfo so a password containing '/' is still redacted; only '@' (the
+# userinfo terminator) and whitespace bound the match (pass-10 + its review).
+_CREDS_RE = re.compile(r"://[^@\s]+@")
+
+
+def _redact_creds(text: str, conn_str: str = "") -> str:
+    """Remove credentials a backend exception (e.g. psycopg OperationalError) may
+    embed in its message text. Two layers: an exact replacement of the known
+    conn_str (precise, handles any password characters incl. spaces), then a generic
+    URI-userinfo strip as a backstop for any other URI in the text."""
+    if conn_str:
+        text = text.replace(conn_str, _sanitize_conn_str(conn_str))
+    return _CREDS_RE.sub("://", text)
+
+
+def _sanitize_conn_str(conn_str: str) -> str:
+    """Return scheme://host:port/db with any user:password userinfo stripped, so a
+    connection string carrying credentials is never surfaced in an error message —
+    the conn_str is documented "never logged" (pass-10). IPv6 hosts are re-bracketed."""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(conn_str)
+        host = u.hostname or ""
+        if ":" in host:  # IPv6 literal — urlsplit drops the brackets; restore them
+            host = f"[{host}]"
+        netloc = f"{host}:{u.port}" if u.port else host
+        return f"{u.scheme}://{netloc}{u.path}" if u.scheme else "<postgres>"
+    except Exception:
+        return "<postgres>"
 
 
 def _safe_close(pool) -> None:
@@ -203,8 +236,12 @@ def get_checkpointer(use_memory: bool = False):
                 _INITIALIZED_CONN_STRS.add(conn_str)
         return PostgresSaver(pool)
     except Exception as e:
+        # Redact credentials from BOTH the conn_str and the backend exception text
+        # (psycopg/psycopg_pool can embed the full URI with user:password in their
+        # own messages), and raise `from None` so the original exception's text is
+        # not re-exposed through the __cause__ chain (pass-10 + its review).
         raise RuntimeError(
-            f"PostgresSaver connection failed. Is Postgres running on {conn_str}? "
-            f"Error: {e}\n"
+            f"PostgresSaver connection failed. Is Postgres running on "
+            f"{_sanitize_conn_str(conn_str)}? Error: {_redact_creds(str(e), conn_str)}\n"
             "For Phase 0 testing without Postgres, use get_checkpointer(use_memory=True)."
-        ) from e
+        ) from None

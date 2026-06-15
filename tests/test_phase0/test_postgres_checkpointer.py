@@ -124,6 +124,63 @@ def test_get_checkpointer_raises_helpful_error_on_connection_failure(monkeypatch
         get_checkpointer(use_memory=False)
 
 
+def test_connection_error_does_not_leak_credentials(monkeypatch):
+    # pass-10: the conn_str is documented "never logged" — a connection error must
+    # not surface user:password from HCGRC_POSTGRES_URL, only host:port/db.
+    import psycopg_pool
+
+    url = "postgresql://hcgrc_agent:s3cretpw@localhost:5432/hcgrc"
+    monkeypatch.setenv("HCGRC_POSTGRES_URL", url)
+
+    def boom(*a, **k):
+        # Mimic psycopg: the backend exception text itself embeds the full URI with
+        # credentials — the fix must redact that too, and the __cause__ chain must
+        # not re-expose it.
+        raise RuntimeError(f"could not connect: connection string: {url} — FATAL")
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", boom)
+    with pytest.raises(RuntimeError) as ei:
+        get_checkpointer(use_memory=False)
+    raised = ei.value
+    msg = str(raised)
+    assert "s3cretpw" not in msg          # password not leaked from conn_str or {e}
+    assert "hcgrc_agent" not in msg       # username not leaked
+    assert "localhost:5432" in msg        # host:port still surfaced for diagnosis
+    # `from None` => __cause__ is None and the context is suppressed, so the
+    # original credentialed exception text is not printed in the traceback chain.
+    assert raised.__cause__ is None
+    assert raised.__suppress_context__ is True
+
+
+def test_sanitize_conn_str_strips_credentials():
+    import src.checkpointer as cp_mod
+    out = cp_mod._sanitize_conn_str("postgresql://u:p@localhost:5432/hcgrc")
+    assert out == "postgresql://localhost:5432/hcgrc"
+    assert "u:p" not in out
+
+
+def test_sanitize_conn_str_handles_ipv6():
+    import src.checkpointer as cp_mod
+    out = cp_mod._sanitize_conn_str("postgresql://u:p@[::1]:5432/hcgrc")
+    assert out == "postgresql://[::1]:5432/hcgrc"
+    assert "u:p" not in out
+
+
+@pytest.mark.parametrize("pw", ["s3cretpw", "pa/ss/word", "pass word", "p@ss-tricky"])
+def test_redact_creds_strips_passwords_with_special_chars(pw):
+    # review of pass-10: a password containing '/', a space, or '@' must still be
+    # redacted from arbitrary exception text. Exact conn_str replacement (handles any
+    # characters) + the URI-userinfo regex backstop cover these. The security
+    # property is "no credentials leak"; for a malformed URI the redaction may fall
+    # back to a coarse placeholder (still safe), so we don't assert the host survives.
+    import src.checkpointer as cp_mod
+    conn = f"postgresql://hcgrc_agent:{pw}@localhost:5432/hcgrc"
+    text = f"could not connect: connection string: {conn} FATAL"
+    out = cp_mod._redact_creds(text, conn)
+    assert pw not in out
+    assert "hcgrc_agent" not in out
+
+
 def test_connection_string_rejects_remote_env_url(monkeypatch):
     # #6/#11 (pass-6): HCGRC_POSTGRES_URL bypasses config-load validation, so a
     # remote host must be rejected at the point of use (ADR-0002).

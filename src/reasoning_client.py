@@ -672,6 +672,9 @@ def complete_json(
                 last_exc = exc  # bad/garbled JSON — regenerate and try again
                 span.add_event("json_parse_failure",
                                {"attempt": attempt, "error": str(exc)[:300]})
+        # Record the attempt count on the failure path too, mirroring the success
+        # path (line above) and complete()'s symmetric llm.retries (pass-10).
+        span.set_attribute("json.parse_attempts", MAX_RETRIES + 1)
         span.record_exception(last_exc)
         span.set_status(trace.StatusCode.ERROR, str(last_exc))
         raise last_exc
