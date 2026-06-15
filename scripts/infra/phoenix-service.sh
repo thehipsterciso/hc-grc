@@ -34,6 +34,18 @@ write_plist() {
   local host port
   host="$(cd "$REPO_ROOT" && read_cfg host)"
   port="$(cd "$REPO_ROOT" && read_cfg port)"
+  # ADR-0002 data sovereignty (#283): the server bind — not just the client export
+  # host — is what determines whether traces are reachable off-box. Refuse any
+  # non-loopback bind so a config edit to 0.0.0.0 / a LAN IP cannot expose the
+  # trace UI/OTLP collector (SCF-derived span content) to the network.
+  case "$host" in
+    localhost|127.0.0.1|::1) ;;
+    *)
+      echo "ERROR: Phoenix bind host '$host' is not loopback (ADR-0002). Set" \
+           "observability.phoenix.host to localhost/127.0.0.1/::1 in configs/platform.yaml." >&2
+      exit 1
+      ;;
+  esac
   mkdir -p "$STORAGE_DIR" "$(dirname "$PLIST")"
   cat > "$PLIST" <<PLISTEOF
 <?xml version="1.0" encoding="UTF-8"?>
