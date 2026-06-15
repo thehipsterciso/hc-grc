@@ -26,6 +26,7 @@ Passes are never edited after they are written. New passes are appended.
 | 5 | 2026-06-15 | 29 (0C/6H/13M/10L) | 29 | ✅ complete (batch 16; all fixes adversarially reviewed, 0 problems) |
 | 6 | 2026-06-15 | 11 (0C/3H/4M/4L) | 11 | ✅ complete (batch 17; all fixes adversarially reviewed) |
 | 7 | 2026-06-15 | 28 raw → 23 actioned | 23 | ✅ complete (batch 18; 5 declined as WONTFIX w/ rationale — see below) |
+| 8 | 2026-06-15 | 3 (0C/0H/2M/1L) | 3 | ✅ complete (batch 19; stricter bar + WONTFIX respected) |
 
 ---
 
@@ -305,6 +306,29 @@ stricter severity bar and the WONTFIX list above respected.
 
 ---
 
+## Pass 8 — 2026-06-15
+
+**Re-audit** (run `wf_3691caad-8cc`, 16 agents) on `hardening/pass-8`, with a
+tightened auditor prompt: empty result = success, test-coverage/defensive/style
+capped at low, the 5 WONTFIX items excluded, "high" reserved for serious reachable
+defects. Result: only **4 candidates, 3 confirmed (0C/0H/2M/1L)**, 1 rejected — the
+calibration held (no inflation, no highs). Fixed in **batch 19** (reviewed
+`wf_75a667fb-b8e`, 4 reviewers, all APPROVE).
+
+### Fix batch 19
+- reasoning_client: clamp `BACKOFF_BASE` / `RATE_LIMIT_BACKOFF` to `max(0.0, …)` at
+  config load (a negative override would pass a negative value to `time.sleep()` →
+  uncaught ValueError mid-retry); `is_available(Tier.T2)` now applies the same
+  ADR-0002 loopback guard as `_t2_complete` before probing Ollama (the guard was
+  added to the completion path in pass 7 but not the liveness probe).
+- deps: `pytest<9` / `pytest-cov<6` ceilings in pyproject.toml `[dev]` to match
+  requirements-ci.txt (tooling deps ruff/black left floor-only).
+- tests: +3 (subprocess-isolated clamp test, is_available remote-host rejection).
+
+**Pass 8 result: 3/3 fixed, 181 tests passing.** Pass 9 confirms convergence.
+
+---
+
 ## Convergence status
 
 | Pass | Confirmed | High+ | Fixed |
@@ -316,6 +340,7 @@ stricter severity bar and the WONTFIX list above respected.
 | 5 | 29 | 6 | 29 ✅ |
 | 6 | 11 | 3 | 11 ✅ |
 | 7 | 23 (28 raw) | 13 raw → ~7 real | 23 ✅ |
+| 8 | 3 | 0 | 3 ✅ |
 
 **Critical & high findings: eliminated and verified in every pass.** Genuine-defect
 trend 39→33→37→30→29→11→~12; pass 7's raw spike to 28/13H was severity inflation +
