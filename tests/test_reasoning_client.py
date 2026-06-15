@@ -67,11 +67,25 @@ def test_is_available_disabled(monkeypatch):
     assert is_available(Tier.T3) is False
 
 
-def test_scrubbed_env_removes_metered_key(monkeypatch):
+def test_scrubbed_env_removes_metered_credentials(monkeypatch):
+    # pass-11 + review: EVERY metered Anthropic credential the SDK reads must be
+    # stripped — API key, auth token, foundry key, and any future ANTHROPIC_*KEY/
+    # *TOKEN — while CLAUDE_CODE_OAUTH_TOKEN (subscription auth) and non-credential
+    # ANTHROPIC_* config are kept.
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-be-removed")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-should-be-removed")
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "foundry-should-be-removed")
+    monkeypatch.setenv("ANTHROPIC_FUTURE_TOKEN", "future-should-be-removed")  # forward-proofing
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:1234")  # not a credential — keep
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "subscription-keep")
     monkeypatch.setenv("HCGRC_KEEP", "1")
     env = _scrubbed_env()
     assert "ANTHROPIC_API_KEY" not in env
+    assert "ANTHROPIC_AUTH_TOKEN" not in env
+    assert "ANTHROPIC_FOUNDRY_API_KEY" not in env
+    assert "ANTHROPIC_FUTURE_TOKEN" not in env
+    assert env.get("ANTHROPIC_BASE_URL") == "http://localhost:1234"
+    assert env.get("CLAUDE_CODE_OAUTH_TOKEN") == "subscription-keep"
     assert env.get("HCGRC_KEEP") == "1"
 
 
@@ -479,6 +493,38 @@ def test_backoff_bases_clamped_non_negative():
                             capture_output=True, text=True, env=env)
     assert result.returncode == 0, result.stderr
     assert "ok" in result.stdout
+
+
+def test_timeouts_clamped_positive():
+    # pass-11: a negative timeout override must be clamped at config load, else
+    # future.result()/asyncio.wait_for() raise "Timeout value out of range".
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    code = (
+        "import src.reasoning_client as r; "
+        "assert r.T2_TIMEOUT >= 1.0, r.T2_TIMEOUT; "
+        "assert r.T3_TIMEOUT >= 1.0, r.T3_TIMEOUT; "
+        "print('ok')"
+    )
+    env = {**os.environ, "HCGRC_T2_TIMEOUT": "-120", "HCGRC_T3_TIMEOUT": "-300"}
+    result = subprocess.run([sys.executable, "-c", code], cwd=str(repo),
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "ok" in result.stdout
+
+
+def test_complete_records_temperature_on_span(monkeypatch):
+    # pass-11: the decoding temperature is recorded on the reasoning.complete span.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    ft = _FakeTracer()
+    monkeypatch.setattr(rc, "_tracer", ft)
+    monkeypatch.setattr(rc, "_attempt", lambda *a, **k: ("ok", {"model": "m"}))
+    assert rc.complete(Tier.T2, "x", temperature=0.7) == "ok"
+    assert ft.span.attrs.get("llm.temperature") == 0.7
 
 
 def test_is_available_t2_handles_network_errors(monkeypatch):

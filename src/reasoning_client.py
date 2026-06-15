@@ -92,8 +92,11 @@ T2_BASE_URL = _env("HCGRC_OLLAMA_BASE_URL", "http://localhost:11434")
 T3_MODEL = os.environ.get("HCGRC_T3_MODEL", "").strip() or None
 
 # Per-tier hard timeouts (seconds). T3 is bursty/queued so it gets more headroom.
-T2_TIMEOUT = float(_env("HCGRC_T2_TIMEOUT", "120"))
-T3_TIMEOUT = float(_env("HCGRC_T3_TIMEOUT", "300"))
+# Clamped to a positive floor: a zero/negative override would raise ValueError
+# ("Timeout value out of range") at future.result()/asyncio.wait_for() (pass-11),
+# mirroring the backoff/retry clamps above.
+T2_TIMEOUT = max(1.0, float(_env("HCGRC_T2_TIMEOUT", "120")))
+T3_TIMEOUT = max(1.0, float(_env("HCGRC_T3_TIMEOUT", "300")))
 
 # Tier-2 (Ollama) decoding controls. num_ctx avoids silent truncation at the 2048
 # default (#196); seed makes greedy decoding reproducible (#197); num_predict caps
@@ -297,16 +300,29 @@ def _t2_complete(prompt: str, system: str | None, temperature: float, model: str
 # ── Tier 3: frontier Claude Max via Agent SDK ─────────────────────────────────
 
 
+def _is_metered_anthropic_credential(key: str) -> bool:
+    """True for any env var the Anthropic SDK reads as a METERED credential.
+
+    The SDK reads several — ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN,
+    ANTHROPIC_FOUNDRY_API_KEY — and may add more. Rather than chase a static list
+    (which let ANTHROPIC_AUTH_TOKEN, then ANTHROPIC_FOUNDRY_API_KEY, slip through),
+    match the shape: any ANTHROPIC_* var naming a KEY or TOKEN (pass-11 + review).
+    CLAUDE_CODE_OAUTH_TOKEN — the SUBSCRIPTION auth the CLI must use — does not start
+    with ANTHROPIC_, so it is deliberately preserved.
+    """
+    return key.startswith("ANTHROPIC_") and ("KEY" in key or "TOKEN" in key)
+
+
 def _scrubbed_env() -> dict[str, str]:
     """
-    Environment for the Agent SDK subprocess with ANTHROPIC_API_KEY removed.
+    Environment for the Agent SDK subprocess with metered Anthropic credentials removed.
 
     ADR-0016: execution runs entirely on the fixed Claude Max subscription via the
-    `claude` CLI's OAuth token. A metered Anthropic API key must NEVER be used — if
-    one is present in the process env it would silently bill per-token, so we strip
-    it before the SDK ever sees it.
+    `claude` CLI's OAuth token. A metered Anthropic API key/token must NEVER be used —
+    if one is present in the process env it would silently bill per-token, so we strip
+    every metered credential before the SDK ever sees it.
     """
-    return {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    return {k: v for k, v in os.environ.items() if not _is_metered_anthropic_credential(k)}
 
 
 async def _t3_async(prompt: str, system: str | None, max_turns: int,
@@ -531,6 +547,7 @@ def complete(
         span.set_attribute("llm.provider", "ollama" if tier is Tier.T2 else "anthropic")
         if known_model:
             span.set_attribute("llm.model_name", known_model)
+        span.set_attribute("llm.temperature", temperature)  # actual decoding temp (pass-11)
         span.set_attribute("hcgrc.tier", tier.value)
         if run_id:
             span.set_attribute("hcgrc.run_id", run_id)
