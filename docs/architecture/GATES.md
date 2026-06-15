@@ -26,10 +26,10 @@ The following agents' prompts may not be modified by Agent Evolution autonomousl
 | Agent | Role |
 |-------|------|
 | p1-strm-nlp | NLP similarity measurement |
-| p2-domain-clustering | Clustering methodology |
-| p3-coverage-diffusion | Semantic coverage measurement |
-| p4-gap-analysis | Gap analysis methodology |
-| p5-risk-quantification | Risk quantification approach |
+| p2-control-topology | Control-space topology / community detection |
+| p3-regulatory-convergence | Cross-framework convergence measurement |
+| p4-risk-blindspot | Risk-coverage blindspot analysis |
+| p5-ai-governance | AI-governance cross-domain clustering |
 | statistical-analyst | Evidence weighting and testing |
 | hypothesis-formalizer | Hypothesis structure for testing |
 
@@ -102,7 +102,7 @@ LangGraph may re-execute a node on replay. Any side effect that ran before the i
 - Theoretical framework amendment committed (TC1–TC4 → specific hypotheses)
 - Human reviewer has read and approved the SAP
 
-**Data access change:** Test split becomes accessible. This transition is irreversible.
+**Data access change:** At Gate 2 the test-split decryption key is released, but the Data Steward withholds operational access paths until Gate 3 (EDA review) — so no confirmatory analysis can run before Gate 3. Gate 2 is a prerequisite, not the unlock. This transition is irreversible.
 **Cannot approve if:** SAP is incomplete. Any hypothesis lacks a named test or effect size. Exploratory analysis ran on the test split (manifest `test_split_accessed == true` for any prior exploratory run).
 
 ### Gate 3 — Analysis Review

@@ -154,4 +154,5 @@ class DataAcquisitionAgent(BasePipelineAgent):
             "control_count": result.control_count,
             "strm_mapping_count": result.strm_mapping_count,
             "dvc_remote_confirmed": result.dvc_remote_confirmed,
+            "ara_artifact_paths": result.ara_artifact_paths,  # full artifact lineage
         }

@@ -105,7 +105,7 @@ class HCGRCState(TypedDict):
     # Merge reducer: {**a, **b} ensures concurrent gate writes are safe by
     # construction. gate_coordinator_node is the canonical writer, but the
     # reducer protects against any future path that returns a partial update.
-    # Fixes: ADR-0015 §75 serial guarantee (F1) + silent overwrite risk (F4).
+    # Fixes: ADR-0015 §74 serial guarantee (F1) + silent overwrite risk (F4).
     gate_status: Annotated[dict[GateID, GateStatus], lambda a, b: {**a, **b}]
 
     # ── Failure events (written by gate nodes on rejection) ───────────────────

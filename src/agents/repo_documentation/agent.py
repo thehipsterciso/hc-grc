@@ -82,6 +82,9 @@ class DocumentationRequest:
     prior_content: str = ""         # current file content — populated before generation
     research_phase: str = "pre-execution"  # current platform phase
     compliance_required: bool = True  # executive mode always requires branding compliance
+    contains_findings: bool = False  # True only for docs that frame research FINDINGS as
+                                     # conclusions (executive summaries, post-Gate-3 briefs).
+                                     # Drives the Gate-4 findings gate.
 
 
 @dataclass
@@ -168,16 +171,21 @@ class RepoDocumentationAgent(BaseResearchAgent):
         """
         return request.mode == "executive" or request.compliance_required
 
-    def _assert_findings_gated(self, state: HCGRCState, mode: DocumentationMode) -> None:
+    def _assert_findings_gated(
+        self, state: HCGRCState, mode: DocumentationMode, contains_findings: bool = False
+    ) -> None:
         """
-        For executive mode documents describing research findings:
-        assert Gate 4 is approved before framing findings as conclusions.
+        For executive-mode documents that frame research FINDINGS as conclusions:
+        assert Gate 4 is approved first. Executive summaries of unconfirmed findings
+        are a misrepresentation.
 
-        Executive summaries of unconfirmed findings are a misrepresentation.
-        This check applies only when the document contains finding claims —
-        pre-execution and phase documentation are exempt.
+        The gate applies ONLY when BOTH the document is executive mode AND it actually
+        contains findings (request.contains_findings). Executive documents that carry no
+        findings — platform overviews, methodology/phase descriptions, status pages —
+        are exempt and may be written pre-Gate-4. (Previously this blocked ALL executive
+        docs regardless of content.)
         """
-        if mode != "executive":
+        if mode != "executive" or not contains_findings:
             return
         gate_status = state.get("gate_status", {})
         gate_4 = gate_status.get("gate_4")

@@ -5,8 +5,8 @@ Topology (Phase 1 exploratory subgraph):
 
   phase_1_entry
       ↓
-  data_pipeline          ← DataAcquisitionAgent → DataCurationAgent
-      ↓                    → DataStewardAgent → EmbeddingAgent (sequential)
+  data_pipeline          ← DataAcquisitionAgent → DataStewardAgent
+      ↓                    → DataCurationAgent → EmbeddingAgent (sequential)
   exploratory_phase      ← P1 → P2 → P3 → P4 → P5 (sequential now;
       ↓                    TODO: parallelize via Send() when implementations live)
   hypothesis_formalize   ← HypothesisFormalizerAgent
@@ -129,7 +129,7 @@ def _prov(activity: str, run_id: str, **kwargs: Any) -> dict[str, Any]:
 def data_pipeline_node(state: HCGRCState) -> dict[str, Any]:
     """
     Orchestrates the sequential data pipeline:
-      DataAcquisitionAgent → DataCurationAgent → DataStewardAgent → EmbeddingAgent
+      DataAcquisitionAgent → DataStewardAgent → DataCurationAgent → EmbeddingAgent
 
     Each stage is blocked on its predecessor completing successfully. If any stage
     raises NotImplementedError (Phase 1 stub), the pipeline records a stub_pending
@@ -142,10 +142,15 @@ def data_pipeline_node(state: HCGRCState) -> dict[str, Any]:
     failures: list[dict[str, Any]] = []
     prov: list[dict[str, Any]] = []
 
+    # Order per the data-team AGENT.md specs: acquisition → steward → curation →
+    # embedding. The Steward VALIDATES and SPLITS first; Data Curation "Runs after
+    # Data Steward validation" and "Receives from: Data Steward (validated splits)",
+    # so curation operates on already-split data (keeps the firewall intact). The
+    # code previously ran curation before steward — wrong order (audit, critical).
     stages = [
         (_data_acquisition, "data-acquisition"),
-        (_data_curation, "data-curation"),
         (_data_steward, "data-steward"),
+        (_data_curation, "data-curation"),
         (_embedding_agent, "embedding-agent"),
     ]
 

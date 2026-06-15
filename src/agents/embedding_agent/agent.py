@@ -107,8 +107,11 @@ class EmbeddingAgent(BasePipelineAgent):
           1. Load primary model candidate from configs/platform.yaml
              (model_candidates section — LEDGER-0002 candidate set)
              NOTE: primary model is NULL until Gate 2 designation. Phase 1 runs
-             all 5 candidates (3 general + 2 diversity anchors) and records F1
-             scores to inform Gate 2 model selection.
+             all 5 candidates (3 general + 2 diversity anchors) on benchmark +
+             SCF structural-metadata anchor pairs to produce a ranked shortlist.
+             STRM-classification F1 is evaluated LATER by the P1 agent after EDA
+             (see below), feeding the Gate 2 model designation — it is not
+             produced during this embedding pass.
           2. Batch-encode curated control text (GPU if available, CPU fallback)
           3. Build Qdrant collection: hcgrc_controls (1,400+ controls)
           4. Build Qdrant collection: hcgrc_mappings (280K+ STRM pair embeddings)
@@ -125,7 +128,7 @@ class EmbeddingAgent(BasePipelineAgent):
         Returns partial HCGRCState update:
           embedding_manifest: EmbeddingManifest as dict
           phase_1_ready: True — data pipeline complete, P1-P5 may start
-          prov_activities: embedding provenance record
+          prov_activities: [embedding provenance record]  (a list)
         """
         raise NotImplementedError(
             "EmbeddingAgent.run() — Phase 1 implementation pending. "

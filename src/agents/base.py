@@ -15,9 +15,11 @@ Any modification requires Escalation approval (ADR-0015 §77).
 
 Phase guard:
   - Exploratory phase: access train_ids + val_ids only
-  - Confirmatory phase: access test_ids — only after Gate 2 approval
-  - Agents check state["gate_status"]["gate_2"].decision == "approved" before
-    touching test split. Violation is a SAP violation.
+  - Confirmatory phase: access test_ids — only after BOTH Gate 2 (SAP lock) AND
+    Gate 3 (EDA review) are approved. Gate 2 alone is a prerequisite, not
+    sufficient — the data steward withholds the test split until Gate 3 too
+    (agents/02-data/data-steward/AGENT.md). Agents must verify BOTH gates before
+    touching the test split. Violation is a SAP violation.
 
 EXP_ prefix convention:
   - All exploratory artifacts use EXP_ filename prefix
@@ -31,6 +33,40 @@ from abc import ABC, abstractmethod
 from typing import Any, Literal
 
 from ..state import HCGRCState
+
+# ── NIST cluster (single source of truth) ─────────────────────────────────────
+# NIST 800-53, CSF, and 800-171 share authorship — counting agreement among them
+# as independent cross-framework validation is a SAP violation. P1/P2/P3 all need
+# this set; defining it once (not duplicated per agent) prevents the three from
+# drifting apart. Matching is normalized so naming variants ("NIST SP 800-53 R5",
+# "NIST-800-53", "nist 800 53") all resolve to the same cluster member (#audit:p2).
+NIST_CLUSTER = frozenset({"nist80053", "nistcsf", "nist800171"})
+
+
+def _normalize_framework(framework: str) -> str:
+    """Lowercase and strip separators/'sp'/version suffixes so framework-name
+    variants compare equal (e.g. 'NIST SP 800-53 R5' -> 'nist80053')."""
+    s = "".join(ch for ch in (framework or "").lower() if ch.isalnum())
+    s = s.replace("sp", "", 1) if s.startswith("nistsp") else s
+    # drop a trailing revision marker like r5 / r3 after the digits
+    for rev in ("r1", "r2", "r3", "r4", "r5", "r6"):
+        if s.endswith(rev):
+            s = s[: -len(rev)]
+    if s.startswith("nistcsf"):
+        s = "nistcsf"
+    return s
+
+
+def is_nist_cluster_framework(framework: str) -> bool:
+    """True if the framework is one of the three co-authored NIST frameworks."""
+    return _normalize_framework(framework) in NIST_CLUSTER
+
+
+def both_nist_cluster(framework_a: str, framework_b: str) -> bool:
+    """True if BOTH frameworks are in the NIST cluster (so a mapping between them is
+    NIST-internal, not independent cross-framework validation)."""
+    return is_nist_cluster_framework(framework_a) and is_nist_cluster_framework(framework_b)
+
 
 # ── Shared input types ────────────────────────────────────────────────────────
 
@@ -94,26 +130,31 @@ class ControlMetadata:
 # ── Phase guard ───────────────────────────────────────────────────────────────
 
 class SAPViolationError(Exception):
-    """Raised when an agent attempts to access test data before Gate 2."""
+    """Raised when an agent attempts to access test data before the required gates."""
     pass
 
 
-def assert_gate2_approved(state: HCGRCState) -> None:
+def assert_confirmatory_gates_approved(state: HCGRCState) -> None:
     """
-    Raise SAPViolationError if Gate 2 has not been approved.
+    Raise SAPViolationError unless BOTH Gate 2 (SAP lock) AND Gate 3 (EDA review)
+    are approved. Must be called before any agent accesses test_ids / the test split.
 
-    Must be called before any agent accesses test_ids or test split data.
-    This is the primary enforcement mechanism for the pre-registration firewall.
+    This is the in-agent half of the pre-registration firewall; DataStewardAgent.
+    get_split_paths() enforces the same two-gate rule at the data layer. Gate 2 alone
+    is a prerequisite but not sufficient — the test split stays locked until Gate 3
+    (agents/02-data/data-steward/AGENT.md). Both layers must agree, so both check both
+    gates.
     """
     gate_status = state.get("gate_status", {})
-    gate_2 = gate_status.get("gate_2")
-    if gate_2 is None or gate_2.get("decision") != "approved":
-        raise SAPViolationError(
-            "Attempted to access test split before Gate 2 approval. "
-            "This is a SAP violation. Gate 2 status: "
-            f"{gate_2.get('decision') if gate_2 else 'not_run'}. "
-            "Do not access test_ids or confirmatory split until gate_2.decision == 'approved'."
-        )
+    for gate_id, label in (("gate_2", "Gate 2 (SAP lock)"), ("gate_3", "Gate 3 (EDA review)")):
+        gate = gate_status.get(gate_id)
+        if gate is None or gate.get("decision") != "approved":
+            raise SAPViolationError(
+                f"Attempted to access the test split before {label} approval. "
+                "This is a SAP violation. Test-split access requires BOTH Gate 2 AND "
+                f"Gate 3 approved. {gate_id} status: "
+                f"{gate.get('decision') if gate else 'not_run'}."
+            )
 
 
 # ── Base agent ────────────────────────────────────────────────────────────────
@@ -145,8 +186,9 @@ class BaseResearchAgent(ABC):
 
         The canonical phase values written by the graph are phase_0 / phase_1 /
         phase_2 (see state.Phase). Exploratory analysis runs in phase_0/phase_1;
-        confirmatory analysis runs in phase_2, where the Gate 2 SAP firewall
-        (assert_gate2_approved) must hold before any test-split access. The legacy
+        confirmatory analysis runs in phase_2, where the SAP firewall
+        (assert_confirmatory_gates_approved — BOTH Gate 2 and Gate 3) must hold
+        before any test-split access. The legacy
         string aliases "exploratory"/"confirmatory" are accepted defensively.
         (Hardening pass 1, #17: phase_2 previously hit the else-branch and raised,
         so run_confirmatory and the SAP firewall were unreachable.)
@@ -155,7 +197,7 @@ class BaseResearchAgent(ABC):
         if phase in ("phase_0", "phase_1", "exploratory"):
             return self.run_exploratory(state)
         elif phase in ("phase_2", "confirmatory"):
-            assert_gate2_approved(state)
+            assert_confirmatory_gates_approved(state)
             return self.run_confirmatory(state)
         else:
             raise ValueError(f"Unknown phase: {phase!r}")
