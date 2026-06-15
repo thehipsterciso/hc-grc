@@ -27,6 +27,7 @@ Passes are never edited after they are written. New passes are appended.
 | 6 | 2026-06-15 | 11 (0C/3H/4M/4L) | 11 | ✅ complete (batch 17; all fixes adversarially reviewed) |
 | 7 | 2026-06-15 | 28 raw → 23 actioned | 23 | ✅ complete (batch 18; 5 declined as WONTFIX w/ rationale — see below) |
 | 8 | 2026-06-15 | 3 (0C/0H/2M/1L) | 3 | ✅ complete (batch 19; stricter bar + WONTFIX respected) |
+| 9 | 2026-06-15 | 2 (0C/1H/1M/0L) | 2 | ✅ complete (batch 20; both narrow, all fixes reviewed) |
 
 ---
 
@@ -329,6 +330,33 @@ calibration held (no inflation, no highs). Fixed in **batch 19** (reviewed
 
 ---
 
+## Pass 9 — 2026-06-15
+
+**Re-audit** (run `wf_2a6311b0-f56`, 14 agents) on `hardening/pass-9` with the stricter
+bar. Only **2 confirmed (0C/1H/1M/0L)**, 0 rejected — both genuine but narrow. Fixed
+in **batch 20** (reviewed `wf_4d853d79-eb3`, both APPROVE, 0 problems).
+
+### Fix batch 20
+- langgraph/gates: `resume_run()` `gate_id` is now a REQUIRED keyword arg. It was
+  optional (`None`), and omitting it silently disabled the gate-correlation guard
+  (`_run_gate` accepted any decision). It must be the OPERATOR's intended gate from
+  the ADR-0014 channel — auto-deriving it from the parked gate would make the guard
+  always match (a no-op), so the caller must supply it.
+- packaging: added `[tool.setuptools.packages.find] where=["."] include=["src*"]`.
+  Pass-1 #144 made the project buildable, but flat auto-discovery flattened src/
+  CONTENTS to top-level packages, so a built wheel raised "attempted relative import
+  beyond top-level package" (src/ uses relative imports like `from ...state`) and
+  shipped tests/. Now the wheel ships `src` as the package root. **Verified**: built
+  a wheel, installed it in a clean venv — every deep relative import resolved and
+  tests/ is excluded. Dev/CI unaffected (they run from source via conftest path
+  injection, not from an installed wheel).
+- tests: +1 (`resume_run` raises TypeError without `gate_id`); 2 existing gate tests
+  updated to pass `gate_id`.
+
+**Pass 9 result: 2/2 fixed, 182 tests passing.** Pass 10 re-audits.
+
+---
+
 ## Convergence status
 
 | Pass | Confirmed | High+ | Fixed |
@@ -341,6 +369,7 @@ calibration held (no inflation, no highs). Fixed in **batch 19** (reviewed
 | 6 | 11 | 3 | 11 ✅ |
 | 7 | 23 (28 raw) | 13 raw → ~7 real | 23 ✅ |
 | 8 | 3 | 0 | 3 ✅ |
+| 9 | 2 | 1 | 2 ✅ |
 
 **Critical & high findings: eliminated and verified in every pass.** Genuine-defect
 trend 39→33→37→30→29→11→~12; pass 7's raw spike to 28/13H was severity inflation +

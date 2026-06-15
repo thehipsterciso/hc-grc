@@ -183,7 +183,7 @@ def run_phase0_synthetic(run_id: str | None = None, checkpointer=None) -> dict[s
 
 
 def resume_run(run_id: str, decision: str, rationale: str, checkpointer,
-               *, gate_id: str | None = None, checkpoint_id: str | None = None) -> dict[str, Any]:
+               *, gate_id: str, checkpoint_id: str | None = None) -> dict[str, Any]:
     """
     Resume a run parked at a gate interrupt with the operator's decision.
 
@@ -193,11 +193,12 @@ def resume_run(run_id: str, decision: str, rationale: str, checkpointer,
     interrupt's resume value, so the gate node observes
     {'gate_id': ..., 'decision': ..., 'rationale': ...} and continues.
 
-    Pass gate_id (the gate the operator was deciding on) so the gate-correlation
-    guard in _run_gate can reject a stale/misrouted decision targeted at a gate
-    other than the one currently parked (pass-4 #3). Without it the guard is
-    unreachable. The ADR-0014 channel should record and pass back the gate_id it
-    surfaced.
+    gate_id (the gate the operator was deciding on, from the ADR-0014 channel) is
+    REQUIRED so the gate-correlation guard in _run_gate can reject a stale/misrouted
+    decision targeted at a gate other than the one currently parked (pass-4 #3). It
+    must be the OPERATOR's intended gate, not auto-derived from the parked gate —
+    auto-deriving would make the guard always match and thus a no-op (pass-9). The
+    earlier optional default silently disabled the guard whenever a caller omitted it.
 
     Requires the SAME checkpointer the run was started with (thread_id == run_id).
     """
@@ -209,9 +210,8 @@ def resume_run(run_id: str, decision: str, rationale: str, checkpointer,
     }
     if checkpoint_id:
         config["configurable"]["checkpoint_id"] = checkpoint_id
-    resume_value: dict[str, Any] = {"decision": decision, "rationale": rationale}
-    if gate_id is not None:
-        resume_value["gate_id"] = gate_id
+    resume_value: dict[str, Any] = {"decision": decision, "rationale": rationale,
+                                    "gate_id": gate_id}
     with run_trace_context(run_id):
         return graph.invoke(Command(resume=resume_value), config=config)
 
