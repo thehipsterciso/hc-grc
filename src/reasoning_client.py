@@ -149,13 +149,22 @@ def _submit_bounded(fn):
                 "workers in-flight) — hung backend call(s) have leaked every worker slot"
             )
         _inflight += 1
-    future = _timeout_pool.submit(fn)
 
     def _release(_):
         global _inflight
         with _inflight_lock:
             _inflight -= 1
 
+    # Submit only after incrementing, but if submit() itself raises (e.g. the pool
+    # was shut down — "cannot schedule new futures after shutdown") the done-callback
+    # never fires, so decrement here to avoid permanently leaking the slot and
+    # eventually false-saturating the pool (pass-5).
+    try:
+        future = _timeout_pool.submit(fn)
+    except BaseException:
+        with _inflight_lock:
+            _inflight -= 1
+        raise
     future.add_done_callback(_release)
     return future
 
@@ -344,6 +353,11 @@ async def _t3_async(prompt: str, system: str | None, max_turns: int,
                     meta["usage"] = msg.usage  # token usage for the span (#203)
                 if getattr(msg, "total_cost_usd", None) is not None:
                     meta["cost_usd"] = msg.total_cost_usd
+                # Capture the model's stop reason on SUCCESSFUL runs too (not just
+                # errors) so the span records why generation ended — end_turn vs
+                # max_tokens vs tool_use (OpenInference llm.finish_reason) (pass-5).
+                if getattr(msg, "stop_reason", None):
+                    meta["stop_reason"] = msg.stop_reason
                 # The CLI reports API failures (incl. rate windows) by COMPLETING
                 # the stream with is_error=True / api_error_status set, NOT by
                 # raising. Capture it so a failed run is not returned as success
@@ -518,6 +532,8 @@ def complete(
                 _record_usage(span, meta.get("usage"))
                 if meta.get("cost_usd") is not None:
                     span.set_attribute("llm.cost_usd", meta["cost_usd"])
+                if meta.get("stop_reason"):
+                    span.set_attribute("llm.finish_reason", meta["stop_reason"])  # (pass-5)
                 span.set_attribute("output.value", out[:_SPAN_TEXT_CAP])
                 span.set_attribute("llm.retries", transient_attempts + rate_attempts)
                 return out
@@ -583,15 +599,36 @@ def complete_json(
         span.set_attribute("hcgrc.tier", tier.value)
         if run_id:
             span.set_attribute("hcgrc.run_id", run_id)
+        if agent_id:
+            # Mirror complete()'s child span so the parent carries the same
+            # correlation id, not just its children (pass-5).
+            span.set_attribute("hcgrc.agent_id", agent_id)
         for attempt in range(MAX_RETRIES + 1):
             # Vary decoding across regenerations so a retry can actually differ from
-            # the prior attempt (#275); attempt 0 uses the caller's temperature.
-            attempt_temp = temperature if attempt == 0 else min(1.0, temperature + 0.2 * attempt)
-            raw = complete(
-                tier, prompt, system=json_system, temperature=attempt_temp,
-                max_turns=max_turns, model=model, run_id=run_id, agent_id=agent_id,
-                _json_mode=True,
-            )
+            # the prior attempt (#275). A plain min(1.0, temp + bump) saturates at
+            # 1.0 for high input temperatures, making retries identical again
+            # (pass-5); when the upward bump would exceed 1.0, bump DOWNWARD instead
+            # so every attempt gets a distinct, in-range temperature.
+            if attempt == 0:
+                attempt_temp = temperature
+            else:
+                bump = 0.2 * attempt
+                attempt_temp = (temperature + bump if temperature + bump <= 1.0
+                                else max(0.0, temperature - bump))
+            try:
+                raw = complete(
+                    tier, prompt, system=json_system, temperature=attempt_temp,
+                    max_turns=max_turns, model=model, run_id=run_id, agent_id=agent_id,
+                    _json_mode=True,
+                )
+            except ReasoningError as exc:
+                # A backend failure from complete() (rate limit / permanent / other,
+                # already internally retried) is NOT a JSON parse failure — record it
+                # on this span too (else only complete()'s child span has it) and
+                # propagate (pass-5).
+                span.record_exception(exc)
+                span.set_status(trace.StatusCode.ERROR, str(exc))
+                raise
             try:
                 result = _extract_json(raw)
                 span.set_attribute("json.parse_attempts", attempt + 1)

@@ -35,28 +35,15 @@ import sys
 import threading
 from contextlib import contextmanager
 
+# ADR-0002: traces carry SCF-derived content and must never leave the machine.
+# The loopback guard is the single canonical validator in config.py, shared with
+# Qdrant and MLflow (pass-5) so the data-sovereignty boundary is enforced
+# identically everywhere; 0.0.0.0 is rejected (it binds all interfaces).
+from ..config import LOOPBACK_HOSTS as _LOOPBACK_HOSTS  # noqa: F401  (kept for callers/tests)
 from ..config import load_platform_config
+from ..config import require_loopback as _require_loopback
 
 _log = logging.getLogger(__name__)
-
-# ADR-0002: traces carry SCF-derived content and must never leave the machine.
-# The OTLP endpoint is required to be loopback. 0.0.0.0 is intentionally EXCLUDED
-# — it binds all interfaces (exposing traces beyond the host), which is exactly the
-# data-sovereignty exposure this guard exists to prevent (#241).
-_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
-
-
-def _require_loopback(host: str, what: str) -> str:
-    """Reject any non-loopback host. Used for BOTH the client export endpoint and
-    every server-bind code path — the bind the Phoenix server listens on, not just
-    the client export host, is the actual ADR-0002 sovereignty boundary (#283)."""
-    if host not in _LOOPBACK_HOSTS:
-        raise ValueError(
-            f"Phoenix {what} host {host!r} is not loopback. Traces contain "
-            "SCF-derived content and must stay on the compute node (ADR-0002). "
-            f"Use one of {sorted(_LOOPBACK_HOSTS)}."
-        )
-    return host
 
 # Cached registered provider — registration is idempotent within a process
 # (repeat bootstrap calls return the same provider instead of double-registering
@@ -75,7 +62,13 @@ def phoenix_base_url() -> str:
 
 
 def phoenix_endpoint() -> str:
-    """Return the OTLP/HTTP traces endpoint the tracer provider exports to."""
+    """Return the OTLP/HTTP traces endpoint the tracer provider exports to.
+
+    Validates loopback at the source (pass-5 #obs-wiring): this is public API and
+    is called from the __main__ entrypoint and tests, not only from the already-
+    guarded instrument_langchain(), so it must enforce its own ADR-0002 precondition."""
+    cfg = _phoenix_cfg()
+    _require_loopback(str(cfg.get("host", "localhost")), "Phoenix OTLP export")
     return f"{phoenix_base_url()}/v1/traces"
 
 

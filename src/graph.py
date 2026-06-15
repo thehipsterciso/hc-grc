@@ -37,6 +37,7 @@ from __future__ import annotations
 from typing import Any
 
 from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
 from .checkpointer import configured_checkpointer
@@ -69,7 +70,7 @@ GRAPH_RECURSION_LIMIT = 50
 
 # ── Graph builder ─────────────────────────────────────────────────────────────
 
-def build_graph(checkpointer=None) -> StateGraph:
+def build_graph(checkpointer=None) -> CompiledStateGraph:
     """
     Build and compile the HC-GRC LangGraph graph.
 
