@@ -105,10 +105,13 @@ T2_NUM_PREDICT = int(_env("HCGRC_T2_NUM_PREDICT", "2048"))
 # Bounded retry with exponential backoff on transient failures. Clamped >= 0 so a
 # negative override cannot produce an empty loop that raises None (#208).
 MAX_RETRIES = max(0, int(_env("HCGRC_REASONING_RETRIES", "2")))
-BACKOFF_BASE = float(_env("HCGRC_REASONING_BACKOFF", "1.5"))
+# Clamp the backoff bases >= 0 too (like MAX_RETRIES): a negative override would feed
+# a negative argument to time.sleep(), which raises ValueError mid-retry — uncaught,
+# crashing the call (pass-8).
+BACKOFF_BASE = max(0.0, float(_env("HCGRC_REASONING_BACKOFF", "1.5")))
 # Tier-3 rate-window backpressure: long, capped waits — queue and resume, never
 # fail fast onto a metered path.
-RATE_LIMIT_BACKOFF = float(_env("HCGRC_RATELIMIT_BACKOFF", "30"))
+RATE_LIMIT_BACKOFF = max(0.0, float(_env("HCGRC_RATELIMIT_BACKOFF", "30")))
 RATE_LIMIT_MAX_RETRIES = max(0, int(_env("HCGRC_RATELIMIT_RETRIES", "5")))
 
 # Truncation cap for prompt/response text recorded on spans (local Phoenix only).
@@ -751,6 +754,11 @@ def is_available(tier: Tier) -> bool:
     if os.environ.get("HCGRC_DISABLE_REASONING", "").strip():
         return False
     if tier is Tier.T2:
+        # ADR-0002: even the liveness probe must not hit a non-loopback endpoint —
+        # guard T2_BASE_URL here too, mirroring _t2_complete (pass-8). Fail loud on
+        # a misconfigured remote host rather than silently probing it off-box.
+        from .infrastructure.config import require_local_uri
+        require_local_uri(T2_BASE_URL, "Tier-2 Ollama (HCGRC_OLLAMA_BASE_URL)")
         # Hit Ollama's /api/tags — no generation, short timeout — and confirm the
         # configured model is actually pulled, not merely that the server is up (#210).
         import json as _json

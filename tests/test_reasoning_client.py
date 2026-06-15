@@ -447,6 +447,40 @@ def test_is_available_t3_requires_cli_and_creds(monkeypatch):
     assert is_available(Tier.T3) is True
 
 
+def test_is_available_t2_rejects_non_loopback_base_url(monkeypatch):
+    # pass-8: the liveness probe must enforce the same ADR-0002 loopback guard as
+    # _t2_complete — don't even probe a remote Ollama endpoint.
+    from src.infrastructure import config
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    monkeypatch.setattr(rc, "T2_BASE_URL", "http://10.0.0.9:11434")
+    with pytest.raises(config.ConfigError, match="not loopback"):
+        is_available(Tier.T2)
+
+
+def test_backoff_bases_clamped_non_negative():
+    # pass-8: a negative backoff override must be clamped at config load, else
+    # time.sleep(negative) raises an uncaught ValueError mid-retry. Verified in a
+    # FRESH interpreter (env set before import) to avoid in-process module-reload
+    # contamination of other tests.
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    code = (
+        "import src.reasoning_client as r; "
+        "assert r.BACKOFF_BASE >= 0.0, r.BACKOFF_BASE; "
+        "assert r.RATE_LIMIT_BACKOFF >= 0.0, r.RATE_LIMIT_BACKOFF; "
+        "print('ok')"
+    )
+    env = {**os.environ, "HCGRC_REASONING_BACKOFF": "-5", "HCGRC_RATELIMIT_BACKOFF": "-30"}
+    result = subprocess.run([sys.executable, "-c", code], cwd=str(repo),
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert "ok" in result.stdout
+
+
 def test_is_available_t2_handles_network_errors(monkeypatch):
     # pass-6: a wedged/absent Ollama must degrade to False, not raise — covers the
     # urlopen-raises, non-200, and malformed-JSON branches.
