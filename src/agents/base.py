@@ -157,6 +157,48 @@ def assert_confirmatory_gates_approved(state: HCGRCState) -> None:
             )
 
 
+# ── Research-integrity enforcement (rules that were docstring-only) ────────────
+
+EXP_PREFIX = "EXP_"
+
+
+def is_exploratory_artifact_name(path: str) -> bool:
+    """True if the artifact filename uses the EXP_ prefix (basename, so full paths
+    like 'analysis/01-exploratory/EXP_P1.parquet' count)."""
+    import os
+    return os.path.basename(str(path)).startswith(EXP_PREFIX)
+
+
+def assert_exploratory_artifacts(artifacts: Any) -> None:
+    """Enforce the EXP_ convention: every artifact an agent emits in the exploratory
+    phase must be EXP_-prefixed (the marker that it carries no p-value/decision
+    language). Was asserted only in docstrings; now enforced. Raises SAPViolationError
+    on any non-conforming name so a leak fails loud instead of silently shipping a
+    confirmatory-looking artifact from exploration.
+    """
+    bad = [a for a in (artifacts or []) if not is_exploratory_artifact_name(a)]
+    if bad:
+        raise SAPViolationError(
+            f"Exploratory artifacts must use the '{EXP_PREFIX}' filename prefix — no "
+            f"p-value/decision outputs in exploration. Non-conforming: {bad[:5]}"
+        )
+
+
+def assert_hypotheses_unlocked(state: HCGRCState) -> None:
+    """The pre-registered hypothesis_set is LOCKED once Gate 2 approves it (SAP);
+    after that it is immutable except via a logged protocol amendment + new
+    pre-registration. Any node that writes hypothesis_set must call this first.
+    Raises SAPViolationError if Gate 2 is already approved (locked).
+    """
+    gate_2 = state.get("gate_status", {}).get("gate_2")
+    if gate_2 and gate_2.get("decision") == "approved":
+        raise SAPViolationError(
+            "hypothesis_set is locked after Gate 2 approval. Changing the pre-registered "
+            "hypotheses post-lock is a SAP violation — it requires a logged protocol "
+            "amendment and new pre-registration, not a direct write."
+        )
+
+
 # ── Base agent ────────────────────────────────────────────────────────────────
 
 class BaseResearchAgent(ABC):

@@ -48,6 +48,7 @@ from ..agents import (
     P4RiskBlindspotAgent,
     P5AiGovernanceAgent,
 )
+from ..agents.base import assert_exploratory_artifacts, assert_hypotheses_unlocked
 from ..state import HCGRCState
 
 # ── Agent singletons ──────────────────────────────────────────────────────────
@@ -255,6 +256,9 @@ def exploratory_phase_node(state: HCGRCState) -> dict[str, Any]:
             # __call__ dispatches to run_exploratory() based on state["phase"]
             agent_update = agent(state)
             artifacts = agent_update.get("eda_artifacts", [])
+            # Enforce the EXP_ convention on what the agent actually emitted — a
+            # non-EXP_ artifact in exploration is an integrity violation (#20).
+            assert_exploratory_artifacts(artifacts)
             all_eda_artifacts.extend(artifacts)
             agent_statuses.append({
                 "agent_id": agent_id,
@@ -294,12 +298,15 @@ def exploratory_phase_node(state: HCGRCState) -> dict[str, Any]:
                 f"exploratory_{agent_id.replace('-', '_')}_failed", run_id, error=repr(exc),
             ))
 
-    all_stubs = all(s["status"] == "stub_pending" for s in agent_statuses)
+    # exploratory_complete per the state.py contract: True only when EVERY P1-P5
+    # module is in an accepted terminal state (completed OR a graceful stub_pending —
+    # no failures) AND at least one produced real results. A FAILED module means EDA
+    # did not finish, so this stays False and Gate 2 cannot treat exploration as done
+    # (#22 — the prior `any_complete and not all_stubs` returned True even when 4 of 5
+    # modules failed). Dry-run (all stubs) stays False as before.
     any_complete = any(s["status"] == "completed" for s in agent_statuses)
-    exploratory_complete = any_complete and not all_stubs
-
-    # exploratory_complete = True only if at least one agent returned real results.
-    # In Phase 1 dry-run (all stubs), stays False — Gate 2 checklist will surface this.
+    no_failures = all(s["status"] in ("completed", "stub_pending") for s in agent_statuses)
+    exploratory_complete = any_complete and no_failures
     return {
         "phase": "phase_1",
         "eda_artifacts": all_eda_artifacts,
@@ -328,6 +335,9 @@ def hypothesis_formalize_node(state: HCGRCState) -> dict[str, Any]:
     agent_id = "hypothesis-formalizer"
 
     try:
+        # The hypothesis set is immutable once Gate 2 locks it — refuse to (re)write
+        # it post-lock without a protocol amendment (#21). No-op pre-Gate-2.
+        assert_hypotheses_unlocked(state)
         agent_update = _hypothesis_formalizer(state)
         hypothesis_count = len(agent_update.get("hypothesis_set", []))
         return {
