@@ -2,16 +2,27 @@
 Checkpointer factory tests (hardening pass 1, #161).
 
 MemorySaver is always exercised. The PostgresSaver path (self-healing pool) is
-exercised and round-tripped when Postgres is reachable, else skipped.
+exercised and round-tripped against real Postgres. In CI a Postgres service
+container is provisioned (see .github/workflows/test.yml), so these run there too;
+locally they skip only when no database is reachable (#260).
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
 from src.checkpointer import get_checkpointer, get_postgres_connection_string
 from src.state import initial_state
+
+# GitHub Actions sets GITHUB_ACTIONS=true. In CI the durability/recovery invariant
+# MUST be exercised, not silently skipped — a plain skipif on a DB-less runner left
+# the cross-boundary recovery contract unverified exactly where regressions land
+# (#260). Locally (no CI), missing Postgres still skips so contributors without a
+# database can run the rest of the suite.
+_IN_CI = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
 
 
 def test_memory_checkpointer():
@@ -28,8 +39,27 @@ def _postgres_reachable() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _postgres_reachable(), reason="Postgres not reachable")
+def _require_postgres() -> None:
+    """Skip locally when Postgres is absent, but FAIL in CI — the durability
+    invariant must never silently skip on the runner where regressions slip in.
+
+    Evaluated at call time (in the test body), not at import time like a skipif
+    decorator, so a service container that finishes coming up just after collection
+    is still picked up (#260)."""
+    if _postgres_reachable():
+        return
+    if _IN_CI:
+        pytest.fail(
+            "Postgres is unreachable in CI — the checkpointer durability/recovery "
+            "tests must run here (provision the service container and set "
+            "HCGRC_POSTGRES_URL). The cross-boundary recovery invariant must not "
+            "silently skip in CI (#260)."
+        )
+    pytest.skip("Postgres not reachable (local run without a database)")
+
+
 def test_postgres_checkpointer_round_trips():
+    _require_postgres()
     from langgraph.checkpoint.postgres import PostgresSaver
 
     cp = get_checkpointer(use_memory=False)
@@ -39,11 +69,11 @@ def test_postgres_checkpointer_round_trips():
     assert isinstance(list(cp.list(cfg)), list)
 
 
-@pytest.mark.skipif(not _postgres_reachable(), reason="Postgres not reachable")
 def test_checkpoint_recovers_across_a_fresh_checkpointer():
     # Durability across a process/connection boundary (#224): write a checkpoint
     # with one checkpointer/pool, then read it back through a SEPARATE checkpointer
     # (new pool) — simulating a process restart resuming a parked run.
+    _require_postgres()
     from src.graph import build_graph
 
     run_id = "test-cp-recovery"

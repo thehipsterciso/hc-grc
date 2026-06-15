@@ -11,6 +11,32 @@ jobs:
     name: Phase 0 test suite
     runs-on: ubuntu-latest
 
+    # Provision Postgres so the checkpointer durability/cross-boundary recovery
+    # tests run unconditionally in CI instead of silently skipping — that invariant
+    # is exactly where regressions slip in (#260). The tests fail (not skip) in CI
+    # if this service is unreachable; see test_postgres_checkpointer.py.
+    # A SQLite-saver proxy (langgraph-checkpoint-sqlite, the issue's original
+    # proposal) was viable but rejected: exercising the REAL pooled PostgresSaver
+    # path here — self-healing pool, advisory-locked migration — covers the actual
+    # production durability contract, not a different store's semantics.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hcgrc
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      HCGRC_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/hcgrc
+
     steps:
       - uses: actions/checkout@v4
 

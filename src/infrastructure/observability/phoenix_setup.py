@@ -28,16 +28,35 @@ cross-referencing MLflow / PostgresSaver / PROV-DM.
 from __future__ import annotations
 
 import atexit
+import logging
 import os
+import signal
+import sys
+import threading
 from contextlib import contextmanager
 
 from ..config import load_platform_config
+
+_log = logging.getLogger(__name__)
 
 # ADR-0002: traces carry SCF-derived content and must never leave the machine.
 # The OTLP endpoint is required to be loopback. 0.0.0.0 is intentionally EXCLUDED
 # — it binds all interfaces (exposing traces beyond the host), which is exactly the
 # data-sovereignty exposure this guard exists to prevent (#241).
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _require_loopback(host: str, what: str) -> str:
+    """Reject any non-loopback host. Used for BOTH the client export endpoint and
+    every server-bind code path — the bind the Phoenix server listens on, not just
+    the client export host, is the actual ADR-0002 sovereignty boundary (#283)."""
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(
+            f"Phoenix {what} host {host!r} is not loopback. Traces contain "
+            "SCF-derived content and must stay on the compute node (ADR-0002). "
+            f"Use one of {sorted(_LOOPBACK_HOSTS)}."
+        )
+    return host
 
 # Cached registered provider — registration is idempotent within a process
 # (repeat bootstrap calls return the same provider instead of double-registering
@@ -61,9 +80,14 @@ def phoenix_endpoint() -> str:
 
 
 def launch_server_command() -> str:
-    """Return the shell command that starts the persistent Phoenix server."""
+    """Return the shell command that starts the persistent Phoenix server.
+
+    Validates the bind host is loopback (#283): the server bind, not just the
+    client export host, is what determines whether traces are reachable off-box.
+    """
     cfg = _phoenix_cfg()
-    return f"phoenix serve --host {cfg.get('host', 'localhost')} --port {cfg.get('port', 6006)}"
+    host = _require_loopback(str(cfg.get("host", "localhost")), "server bind")
+    return f"phoenix serve --host {host} --port {cfg.get('port', 6006)}"
 
 
 def instrument_langchain(project_name: str | None = None):
@@ -81,29 +105,73 @@ def instrument_langchain(project_name: str | None = None):
         return _PROVIDER
 
     from openinference.instrumentation.langchain import LangChainInstrumentor
+    from opentelemetry import trace as _trace
     from phoenix.otel import register
 
     cfg = _phoenix_cfg()
-    host = str(cfg.get("host", "localhost"))
-    if host not in _LOOPBACK_HOSTS:
-        # ADR-0002 data sovereignty: refuse to export SCF-derived traces off-box.
-        raise ValueError(
-            f"Phoenix host {host!r} is not loopback. Traces contain SCF-derived "
-            "content and must stay on the compute node (ADR-0002). Use localhost."
-        )
+    # ADR-0002 data sovereignty: refuse to export SCF-derived traces off-box.
+    _require_loopback(str(cfg.get("host", "localhost")), "OTLP export")
+
+    # Bound the OTLP/HTTP exporter so a downed Phoenix server cannot block process
+    # teardown for the exporter's default 10s on the shutdown flush. The installed
+    # OTel BatchProcessor.force_flush() ignores its timeout_millis argument, so the
+    # only effective cap is at the exporter level (#277). Don't clobber an explicit
+    # operator override.
+    os.environ.setdefault("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "2")
+
     provider = register(
         project_name=project_name or cfg.get("project_name", "hc-grc"),
         endpoint=phoenix_endpoint(),
         batch=True,                        # BatchSpanProcessor: buffer + async export
         set_global_tracer_provider=True,   # so reasoning_client spans export too
     )
+    # set_tracer_provider can only succeed once per process; if a competing global
+    # provider already won the race, register() still RETURNS the Phoenix provider
+    # (so LangChain spans, passed it explicitly, still reach Phoenix) but the GLOBAL
+    # provider is something else — and reasoning_client's module-level tracer resolves
+    # through the global, so Tier-3 frontier spans (their ONLY record) would silently
+    # vanish. Surface that collision instead of dropping them silently (#278).
+    if _trace.get_tracer_provider() is not provider:
+        _log.warning(
+            "Phoenix did not become the global OTel tracer provider — a competing "
+            "provider was registered first. Tier-3 reasoning_client spans will not "
+            "reach Phoenix. Ensure bootstrap_observability() runs before any other "
+            "OTel instrumentation."
+        )
     LangChainInstrumentor().instrument(tracer_provider=provider, skip_dep_check=True)
     # Flush buffered spans at process exit so the BatchSpanProcessor does not drop
-    # the tail of a run on shutdown/interruption (#215).
+    # the tail of a run on a clean exit / SIGINT (#215). atexit does NOT run on
+    # SIGTERM (launchd/kill/container-stop), so also install a SIGTERM handler that
+    # flushes then exits — otherwise the tail of a killed run is silently lost
+    # (#281). Both flushes are bounded by the exporter timeout set above (#277).
     if hasattr(provider, "force_flush"):
         atexit.register(provider.force_flush)
+        _install_sigterm_flush(provider)
     _PROVIDER = provider
     return provider
+
+
+def _install_sigterm_flush(provider) -> None:
+    """Flush + shut down the span processor on SIGTERM before the process exits.
+
+    Signal handlers can only be installed from the main thread; if we're not on it
+    (e.g. instrumentation wired from a worker), skip silently — atexit still covers
+    the clean-exit and SIGINT paths."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    def _handler(_signum, _frame):
+        try:
+            provider.force_flush()
+            if hasattr(provider, "shutdown"):
+                provider.shutdown()
+        finally:
+            sys.exit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _handler)
+    except (ValueError, OSError):  # pragma: no cover - non-main-thread / unsupported
+        pass
 
 
 def bootstrap_observability():

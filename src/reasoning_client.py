@@ -45,6 +45,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -118,7 +119,45 @@ _tracer = trace.get_tracer("hcgrc.reasoning_client")
 # Shared executor for enforcing sync-call timeouts. Not shut down: a hung backend
 # call leaks one daemon worker rather than blocking the node (a ThreadPoolExecutor
 # context-manager exit would join the hung thread, defeating the timeout).
-_timeout_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="reasoning-timeout")
+_TIMEOUT_POOL_WORKERS = 8
+_timeout_pool = ThreadPoolExecutor(
+    max_workers=_TIMEOUT_POOL_WORKERS, thread_name_prefix="reasoning-timeout"
+)
+
+# In-flight worker accounting (#272). A timed-out call abandons (does NOT cancel)
+# its worker — ThreadPoolExecutor cannot interrupt a thread blocked in
+# llm.invoke/asyncio.run — so a truly-hung backend leaks that slot until (if ever)
+# the call returns. Without a bound, accumulated leaks saturate the 8-slot pool and
+# every subsequent submit silently queues behind work that never starts, converting
+# ALL traffic into guaranteed timeouts. We track in-flight slots and fail FAST and
+# LOUD with a distinct error when the pool is saturated, instead of degrading into a
+# silent cliff. The per-tier inner timeouts (T2 HTTP timeout, T3 asyncio.wait_for)
+# normally let workers self-terminate, so this guard only fires under genuine leaks.
+_inflight_lock = threading.Lock()
+_inflight = 0
+
+
+def _submit_bounded(fn):
+    """Submit to the shared pool, refusing if all worker slots are already in
+    flight (i.e. leaked to hung backends). Decrements the count when the future
+    completes — a leaked worker keeps its slot counted until it finally returns."""
+    global _inflight
+    with _inflight_lock:
+        if _inflight >= _TIMEOUT_POOL_WORKERS:
+            raise ReasoningError(
+                f"reasoning timeout pool saturated ({_inflight}/{_TIMEOUT_POOL_WORKERS} "
+                "workers in-flight) — hung backend call(s) have leaked every worker slot"
+            )
+        _inflight += 1
+    future = _timeout_pool.submit(fn)
+
+    def _release(_):
+        global _inflight
+        with _inflight_lock:
+            _inflight -= 1
+
+    future.add_done_callback(_release)
+    return future
 
 
 # ── Timeout helpers ───────────────────────────────────────────────────────────
@@ -142,7 +181,7 @@ def _with_timeout(fn, timeout: float, what: str):
         finally:
             otel_context.detach(token)
 
-    future = _timeout_pool.submit(_run)
+    future = _submit_bounded(_run)
     try:
         return future.result(timeout=timeout)
     except FuturesTimeout as exc:
@@ -157,8 +196,9 @@ def _run_sync(coro: Any) -> Any:
         return asyncio.run(coro)
     # Bound the cross-thread wait so a starved/leaked pool can't deadlock a node
     # forever (#227). The inner coroutine already has its own asyncio timeout; this
-    # is a backstop slightly beyond it.
-    return _timeout_pool.submit(lambda: asyncio.run(coro)).result(timeout=T3_TIMEOUT + 30)
+    # is a backstop slightly beyond it. _submit_bounded fails fast if the pool is
+    # already saturated with leaked workers rather than queueing forever (#272).
+    return _submit_bounded(lambda: asyncio.run(coro)).result(timeout=T3_TIMEOUT + 30)
 
 
 # ── Tier 2: local Ollama ──────────────────────────────────────────────────────
@@ -208,7 +248,13 @@ def _t2_complete(prompt: str, system: str | None, temperature: float, model: str
         return text, getattr(resp, "usage_metadata", None)  # token counts (#279)
 
     try:
-        text, usage = _with_timeout(_call, T2_TIMEOUT, f"Tier 2 (Ollama @ {T2_BASE_URL})")
+        # Give the outer future timeout margin over the inner HTTP timeout
+        # (client_kwargs timeout == T2_TIMEOUT) so the inner socket timeout wins and
+        # the worker self-terminates cleanly, instead of racing exactly and risking
+        # an abandoned (leaked) worker — mirrors the T3_TIMEOUT + 30 backstop (#272).
+        text, usage = _with_timeout(
+            _call, T2_TIMEOUT + 10, f"Tier 2 (Ollama @ {T2_BASE_URL})"
+        )
         text = text.strip()
         if not text:
             # An empty/whitespace reply is not a valid result — surface it as a
@@ -265,6 +311,11 @@ async def _t3_async(prompt: str, system: str | None, max_turns: int,
         env=_scrubbed_env(),       # ADR-0016: no metered API key (#146)
         setting_sources=[],        # don't load ANY on-disk settings into the
                                    # subprocess — keep the sandbox closed (#12)
+        permission_mode="dontAsk",  # never wait on an interactive permission prompt
+                                    # in this headless, single-turn, no-tools path —
+                                    # deny if not pre-approved so any attempted tool
+                                    # use fails fast instead of hanging until the
+                                    # T3_TIMEOUT backstop (#274)
     )
     if model:
         opts.model = model
@@ -368,12 +419,27 @@ def _record_usage(span, usage: Any) -> None:
 
     prompt_toks = g("input_tokens")
     completion_toks = g("output_tokens")
-    if prompt_toks is not None:
-        span.set_attribute("llm.token_count.prompt", prompt_toks)
+    # Anthropic/Agent-SDK report cache tokens in SEPARATE fields excluded from
+    # input_tokens; on a cached-prefix run they can dominate real input. Fold them
+    # into the prompt/total counts (and emit the OpenInference cache slots) so
+    # llm.token_count.total reflects all tokens processed, not an undercount on the
+    # very tier where usage visibility matters most (#280). Real spend is still
+    # tracked separately via llm.cost_usd.
+    cache_read = g("cache_read_input_tokens")
+    cache_write = g("cache_creation_input_tokens")
+    if cache_read is not None:
+        span.set_attribute("llm.token_count.prompt_details.cache_read", cache_read)
+    if cache_write is not None:
+        span.set_attribute("llm.token_count.prompt_details.cache_write", cache_write)
+
+    prompt_total = None
+    if prompt_toks is not None or cache_read is not None or cache_write is not None:
+        prompt_total = (prompt_toks or 0) + (cache_read or 0) + (cache_write or 0)
+        span.set_attribute("llm.token_count.prompt", prompt_total)
     if completion_toks is not None:
         span.set_attribute("llm.token_count.completion", completion_toks)
-    if prompt_toks is not None and completion_toks is not None:
-        span.set_attribute("llm.token_count.total", prompt_toks + completion_toks)
+    if prompt_total is not None and completion_toks is not None:
+        span.set_attribute("llm.token_count.total", prompt_total + completion_toks)
 
 
 def complete(
@@ -499,6 +565,11 @@ def complete_json(
     then parsed, falling back to a balanced-brace extractor for models that wrap
     JSON in prose/fences. A parse failure is retried (re-generating the reply) up
     to MAX_RETRIES — the retry budget belongs here, not only in complete() (#230).
+    Each retry bumps the decoding temperature (#275): with a fixed seed + temp 0,
+    Ollama decoding is deterministic, so re-issuing the identical prompt would yield
+    a byte-identical bad reply and the regenerate-on-parse-failure contract could
+    never recover. A small bump yields a distinct cached client and a genuinely
+    different generation. (T3 ignores temperature and is non-deterministic anyway.)
     Raises ReasoningError if no valid JSON can be recovered.
     """
     json_system = (system + "\n\n" if system else "") + (
@@ -513,8 +584,11 @@ def complete_json(
         if run_id:
             span.set_attribute("hcgrc.run_id", run_id)
         for attempt in range(MAX_RETRIES + 1):
+            # Vary decoding across regenerations so a retry can actually differ from
+            # the prior attempt (#275); attempt 0 uses the caller's temperature.
+            attempt_temp = temperature if attempt == 0 else min(1.0, temperature + 0.2 * attempt)
             raw = complete(
-                tier, prompt, system=json_system, temperature=temperature,
+                tier, prompt, system=json_system, temperature=attempt_temp,
                 max_turns=max_turns, model=model, run_id=run_id, agent_id=agent_id,
                 _json_mode=True,
             )

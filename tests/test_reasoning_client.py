@@ -164,6 +164,89 @@ def test_with_timeout_raises_on_overrun():
         rc._with_timeout(lambda: time.sleep(5), 0.1, "slow op")
 
 
+def test_complete_json_exhausts_retries_then_raises(monkeypatch):
+    # #270: when the reply never parses as JSON, complete_json must retry the full
+    # budget (MAX_RETRIES + 1) and then surface ReasoningError — the give-up branch
+    # that reports the failure to the caller.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    monkeypatch.setattr(rc.time, "sleep", lambda *_: None)
+    calls = {"n": 0}
+
+    def always_prose(*args, **kwargs):
+        calls["n"] += 1
+        return "this is not json at all", {"model": "m"}
+
+    monkeypatch.setattr(rc, "_attempt", always_prose)
+    with pytest.raises(ReasoningError):
+        rc.complete_json(Tier.T2, "classify")
+    assert calls["n"] == rc.MAX_RETRIES + 1  # retried the full budget, then gave up
+
+
+def test_complete_json_varies_temperature_across_retries(monkeypatch):
+    # #275: deterministic T2 decoding (fixed seed + temp 0) would reproduce a
+    # byte-identical bad reply on every retry, so complete_json must bump the
+    # temperature on each regeneration to make a retry meaningful.
+    monkeypatch.delenv("HCGRC_DISABLE_REASONING", raising=False)
+    temps = []
+
+    def capture(tier, prompt, **kwargs):
+        temps.append(kwargs.get("temperature"))
+        return "still not json"
+
+    monkeypatch.setattr(rc, "complete", capture)
+    with pytest.raises(ReasoningError):
+        rc.complete_json(Tier.T2, "classify", temperature=0.0)
+    assert len(temps) == rc.MAX_RETRIES + 1
+    assert temps[0] == 0.0
+    assert temps == sorted(temps)              # non-decreasing
+    assert len(set(temps)) == len(temps)       # every retry actually differs
+
+
+def test_submit_bounded_fails_fast_when_pool_saturated(monkeypatch):
+    # #272: once every worker slot is leaked to a hung backend, a further submit
+    # must fail loud/fast with a distinct error instead of queueing behind work
+    # that never starts (which would silently turn all traffic into timeouts).
+    monkeypatch.setattr(rc, "_inflight", rc._TIMEOUT_POOL_WORKERS)
+    with pytest.raises(ReasoningError, match="saturated"):
+        rc._submit_bounded(lambda: 42)
+
+
+def test_submit_bounded_releases_slot_on_completion(monkeypatch):
+    # A normally-completing call must return its slot to the pool.
+    import time
+    monkeypatch.setattr(rc, "_inflight", 0)
+    fut = rc._submit_bounded(lambda: 7)
+    assert fut.result(timeout=2) == 7
+    deadline = time.monotonic() + 2
+    while rc._inflight != 0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert rc._inflight == 0
+
+
+def test_record_usage_folds_cache_tokens_into_total():
+    # #280: cache_read/creation tokens are part of input consumption but reported
+    # in separate fields; the recorded total must include them, not undercount.
+    class _Span:
+        def __init__(self):
+            self.attrs = {}
+
+        def set_attribute(self, k, v):
+            self.attrs[k] = v
+
+    span = _Span()
+    rc._record_usage(span, {
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 500,
+        "cache_creation_input_tokens": 30,
+    })
+    assert span.attrs["llm.token_count.prompt_details.cache_read"] == 500
+    assert span.attrs["llm.token_count.prompt_details.cache_write"] == 30
+    assert span.attrs["llm.token_count.prompt"] == 100 + 500 + 30
+    assert span.attrs["llm.token_count.completion"] == 20
+    assert span.attrs["llm.token_count.total"] == 100 + 500 + 30 + 20
+
+
 class _FakeResp:
     def __init__(self, status, body):
         self.status = status

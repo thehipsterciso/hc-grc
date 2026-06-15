@@ -22,7 +22,7 @@ Passes are never edited after they are written. New passes are appended.
 | 1 | 2026-06-13 | 39 (7H/19M/13L) | 39 | ✅ complete |
 | 2 | 2026-06-13 | 33 (1C/4H/16M/12L) | 33 | ✅ complete |
 | 3 | 2026-06-13 | 37 (5H/20M/12L) | 37 | ✅ complete |
-| 4 | 2026-06-13 | 30 (3H/13M/14L) | 18 (all H + key M) | 12 low-severity tracked open (#260,#267,#270,#272,#274–278,#280,#281,#283) |
+| 4 | 2026-06-13 | 30 (3H/13M/14L) | 30 | ✅ complete (batch 15 cleared the tail; all fixes adversarially reviewed) |
 
 ---
 
@@ -154,11 +154,34 @@ the converging trend (39→33→37→30; highs 7→5→5→3). Tracked as #254�
   checkpointing validation, #282 MLflow wired into bootstrap, #266 RateLimitEvent,
   #269 complete_json span, #273 backpressure value, #279 T2 usage, #257/#259 tests.
 
-**Pass 4 result: all 3 highs + key mediums fixed (18/30), 102 tests passing.**
-The remaining **12 are low-severity** polish/tracked items (executor-worker leakage
-on timeout, atexit flush on SIGTERM, setup() re-run caching, launchd loopback bind,
-cache-token accounting, a PG-only recovery test, etc.) — GitHub #260, #267, #270,
-#272, #274–#278, #280, #281, #283.
+- **Batch 15 — clear the remaining tail** (this batch): the 12 low/medium polish
+  items, each fix adversarially reviewed by an independent agent (run
+  `wf_4bb5c83b-944`, 12 reviewers) — all 12 confirmed resolved, no regressions.
+  - reasoning_client: #272 timeout-pool saturation guard (fail fast, not a silent
+    cliff) + T2 backstop margin; #274 `permission_mode="dontAsk"` on the T3 SDK
+    subprocess; #280 fold cache_read/creation tokens into T3 span totals; #275
+    per-retry temperature bump so `complete_json` regeneration is meaningful under
+    deterministic T2 decoding; #270 retry-exhaustion give-up test.
+  - langgraph: #276 run checkpointer `setup()` once per process per conn_str
+    (advisory lock still guards the first-time cross-process race); #267 idempotent
+    Gate-2 prereq-failure (no duplicate audit events on re-entry of the deferred
+    path).
+  - phoenix/obs: #277 bound the shutdown flush at the OTLP exporter level
+    (`OTEL_EXPORTER_OTLP_TRACES_TIMEOUT=2`; force_flush ignores its own
+    timeout_millis); #278 warn on global-provider collision (else T3 spans silently
+    vanish); #281 SIGTERM flush handler (atexit misses SIGTERM); #283 loopback guard
+    extended to the SERVER bind (plist + launch command) via a shared
+    `_require_loopback` helper.
+  - tests/CI: #260 — the issue proposed a SqliteSaver proxy; instead a Postgres
+    service container now runs in CI so the durability/recovery tests exercise the
+    REAL pooled PostgresSaver path, and they FAIL (not skip) in CI when Postgres is
+    unreachable (`GITHUB_ACTIONS` guard). requirements-ci.txt pins
+    `langgraph-checkpoint>=4,<5` + `psycopg[binary,pool]` so the resolver cannot
+    drift. (A SQLite proxy via `langgraph-checkpoint-sqlite>=3.1` was feasible but
+    rejected in favor of testing the production path — the earlier "no compatible
+    version" rationale was incorrect.)
+
+**Pass 4 result: 30/30 fixed, 108 tests passing.** Pass 5 re-audits again.
 
 ---
 
@@ -169,8 +192,8 @@ cache-token accounting, a PG-only recovery test, etc.) — GitHub #260, #267, #2
 | 1 | 39 | 7 | 39 |
 | 2 | 33 | 1C + 4H | 33 |
 | 3 | 37 | 5 | 37 |
-| 4 | 30 | 3 | 18 (all high+ ✅) |
+| 4 | 30 | 3 | 30 ✅ |
 
 **Critical & high findings: eliminated and verified in every pass.** 145 issues
-filed (#144–#283), 133 closed. Remaining open: 12 low-severity. Next: clear the
-low tail, then pass 5 (terminates when a pass yields zero confirmed).
+filed (#144–#283), all 145 closed. Trend 39→33→37→30; highs 7→5→5→3. Next: pass 5
+(terminates when a pass yields zero confirmed).

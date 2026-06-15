@@ -243,8 +243,20 @@ def gate_2_node(state: HCGRCState) -> dict[str, Any]:
         # spin forever because re-running exploratory cannot satisfy an unmet
         # prerequisite (pass-3 #20). The operator re-triggers once prereqs are met.
         rationale = "Hard prerequisite failure: " + "; ".join(hard_failures)
-        update = {
-            "failure_events": [
+        # 'deferred' is non-terminal, so this path re-runs whenever gate_2 is
+        # re-entered (operator re-trigger after the park, or the reject→exploratory
+        # →…→gate_2 loop) while prereqs are still unmet. failure_events has a plain
+        # append reducer (state.py:86), so re-appending an identical
+        # gate_prerequisite_failure on every re-entry duplicates the audit record
+        # and biases the Agent Evolution failure-count signal. Only append when this
+        # exact deferred prerequisite failure is not already recorded (#267).
+        prior = state.get("gate_status", {}).get("gate_2") or {}
+        already_recorded = (
+            prior.get("decision") == "deferred" and prior.get("rationale") == rationale
+        )
+        update: dict[str, Any] = {}
+        if not already_recorded:
+            update["failure_events"] = [
                 {
                     "event_type": "gate_prerequisite_failure",
                     "gate_id": "gate_2",
@@ -253,7 +265,6 @@ def gate_2_node(state: HCGRCState) -> dict[str, Any]:
                     "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                 }
             ]
-        }
         from .gate_coordinator import gate_coordinator_node
         update.update(
             gate_coordinator_node(state, "gate_2", "deferred", rationale, reviewer="system")

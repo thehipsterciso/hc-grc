@@ -103,6 +103,25 @@ def test_gate2_prereq_failure_writes_gate_status():
     assert update["failure_events"][0]["event_type"] == "gate_prerequisite_failure"
 
 
+def test_gate2_prereq_failure_is_idempotent_on_reentry():
+    # #267: 'deferred' is non-terminal, so gate_2 re-runs on operator re-trigger or
+    # the reject→exploratory→gate_2 loop. failure_events has an append reducer, so
+    # re-entering with the SAME unmet prereqs must NOT duplicate the failure event
+    # (which would bias the Agent Evolution failure-count signal).
+    state = initial_state(run_id="g-idem")  # prerequisites unmet
+
+    first = gate_2_node(state)
+    assert "failure_events" in first  # recorded the first time
+
+    # Merge the deferred decision back into state, as the graph reducer would.
+    state["gate_status"] = {**state.get("gate_status", {}), **first["gate_status"]}
+
+    second = gate_2_node(state)
+    # Still refreshes the gate_status record, but does NOT re-append the event.
+    assert "gate_2" in second["gate_status"]
+    assert "failure_events" not in second
+
+
 # ── interrupt → resume path (#162) ────────────────────────────────────────────
 
 

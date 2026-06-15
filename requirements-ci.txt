@@ -8,6 +8,12 @@
 # with HCGRC_DISABLE_REASONING=1 and imports them lazily, so they are never needed.
 langgraph>=1.2,<2
 langgraph-checkpoint-postgres>=3.1,<4
+# Pin the checkpoint core to the same major the postgres saver needs so the CI
+# resolver cannot drift it down to a 2.x that breaks the saver (#260).
+langgraph-checkpoint>=4,<5
+# psycopg (pool + binary) backs the pooled PostgresSaver now that the checkpointer
+# durability tests run against a Postgres service container in CI (#260).
+psycopg[binary,pool]>=3.1,<4
 langchain-core>=1.4,<2
 # reasoning_client imports the OTel API at module load; config loads YAML.
 opentelemetry-sdk>=1.25,<2

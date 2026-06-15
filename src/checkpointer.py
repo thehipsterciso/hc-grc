@@ -36,6 +36,13 @@ _MIGRATION_LOCK_KEY = 0x4843_4752  # "HCGR"
 _OPEN_POOLS: list = []
 _atexit_registered = False
 
+# conn_strs whose schema bootstrap (advisory lock + setup() DDL + migration SELECT)
+# has already run in this process. setup() is idempotent but not free — re-running
+# it on every get_checkpointer() call takes a global advisory lock and replays the
+# migration version query at each run start. Bootstrap once per process per schema;
+# the advisory lock still guards the first-time cross-process migration race (#276).
+_INITIALIZED_CONN_STRS: set[str] = set()
+
 
 def _register_pool_cleanup(pool) -> None:
     global _atexit_registered
@@ -142,12 +149,17 @@ def get_checkpointer(use_memory: bool = False):
         # DDL, leaving the lock ineffective (pass-3 #2). So run setup() through a
         # saver bound to the single locked connection, then return the pool-backed
         # saver for normal operation.
-        with pool.connection() as conn:
-            conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
-            try:
-                PostgresSaver(conn).setup()  # DDL on the locked connection
-            finally:
-                conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+        # Bootstrap the schema once per process per conn_str. setup() is idempotent
+        # but a redundant advisory lock + migration SELECT on every run start is
+        # wasteful; the lock still protects the first-time cross-process race (#276).
+        if conn_str not in _INITIALIZED_CONN_STRS:
+            with pool.connection() as conn:
+                conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK_KEY,))
+                try:
+                    PostgresSaver(conn).setup()  # DDL on the locked connection
+                finally:
+                    conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK_KEY,))
+            _INITIALIZED_CONN_STRS.add(conn_str)
         return PostgresSaver(pool)
     except Exception as e:
         raise RuntimeError(
