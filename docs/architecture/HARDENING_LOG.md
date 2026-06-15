@@ -29,6 +29,7 @@ Passes are never edited after they are written. New passes are appended.
 | 8 | 2026-06-15 | 3 (0C/0H/2M/1L) | 3 | ✅ complete (batch 19; stricter bar + WONTFIX respected) |
 | 9 | 2026-06-15 | 2 (0C/1H/1M/0L) | 2 | ✅ complete (batch 20; both narrow, all fixes reviewed) |
 | 10 | 2026-06-15 | 2 (0C/1H/1M/0L) | 2 | ✅ complete (batch 21; credential-leak fix took 2 review rounds) |
+| 11 | 2026-06-15 | 4 (0C/1H/2M/1L) | 4 | ✅ complete (batch 22; found a real HIGH — premature pass-10 convergence corrected) |
 
 ---
 
@@ -383,15 +384,40 @@ the process catching an incomplete fix is the point.
 
 **Pass 10 result: 2/2 fixed, 190 tests passing.**
 
-### Convergence reached — recommendation
-Passes 8–10 each yielded only 2–3 narrow findings (observability symmetry, defensive
-clamps, build-only packaging, an error-message credential leak) — never zero, but
-never anything critical/high on a live runtime path. This is the audit noise floor:
-LLM auditors keep generating marginal angles, so literal "zero confirmed" is
-asymptotic. **All critical and high-severity runtime defects have been eliminated and
-independently verified across 10 passes; three separate ADR-0002 data-sovereignty
-holes were closed; CI now gates the full suite.** Recommend treating the effort as
-converged. Further passes are optional polish — run on demand, not on a schedule.
+### (Pass-10 convergence call was PREMATURE — see pass 11)
+At pass 10 the effort looked converged (passes 8–10 = 3/2/2, all narrow). That call
+was wrong: **pass 11 found a real high** (a metered-credential env var the SDK reads
+but the scrubber missed). Lesson recorded: declare convergence only when a pass
+actually yields no genuine high/medium runtime defect — not on a downward-trend
+prediction. The loop continued.
+
+---
+
+## Pass 11 — 2026-06-15
+
+**Re-audit** (run `wf_1d557968-9a2`). **4 confirmed (0C/1H/2M/1L)**, 1 rejected —
+and the HIGH is exactly why the pass-10 convergence call was premature. Fixed in
+**batch 22** (reviewed `wf_6a369338-505`; the review found my fix's comment
+over-claimed and missed `ANTHROPIC_FOUNDRY_API_KEY`, so the scrub was made
+predicate-based).
+
+### Fix batch 22
+- security (lc-t3-sdk, HIGH): `_scrubbed_env()` stripped only `ANTHROPIC_API_KEY`,
+  but the Anthropic SDK also authenticates from `ANTHROPIC_AUTH_TOKEN` (and
+  `ANTHROPIC_FOUNDRY_API_KEY`) — any of these in the env could spill to the metered
+  API, violating ADR-0016's fixed-budget guarantee. Now scrubs every `ANTHROPIC_*`
+  var naming a KEY/TOKEN (future-proof), preserving `CLAUDE_CODE_OAUTH_TOKEN`.
+- reliability: `T2_TIMEOUT`/`T3_TIMEOUT` clamped to `max(1.0, …)` (a negative/zero
+  override otherwise raises "Timeout value out of range"; same class as the pass-8
+  backoff clamp).
+- config: requirements.txt `pytest`/`pytest-cov` switched from exact `==` to bounded
+  floors `>=…,<9`/`<6`, matching requirements-ci.txt + pyproject `[dev]`.
+- obs: `complete()` span records `llm.temperature`.
+- tests: +4 (both metered tokens + foundry + future-token scrubbed, OAuth kept;
+  timeout clamp via subprocess; temperature on span).
+
+**Pass 11 result: 4/4 fixed, 192 tests passing.** Pass 12 re-audits — convergence
+will be declared only when a pass yields no genuine high/medium runtime defect.
 
 ---
 
@@ -409,6 +435,7 @@ converged. Further passes are optional polish — run on demand, not on a schedu
 | 8 | 3 | 0 | 3 ✅ |
 | 9 | 2 | 1 | 2 ✅ |
 | 10 | 2 | 1 | 2 ✅ |
+| 11 | 4 | 1 | 4 ✅ |
 
 **Critical & high findings: eliminated and verified in every pass.** Genuine-defect
 trend 39→33→37→30→29→11→~12; pass 7's raw spike to 28/13H was severity inflation +
